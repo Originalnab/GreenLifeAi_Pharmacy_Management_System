@@ -3,6 +3,8 @@
  * Base URL defaults to http://localhost:8000/api/v1
  */
 
+import { SelectivePurgeOptions } from '../types';
+
 const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1';
 
 class ApiClient {
@@ -86,8 +88,8 @@ class ApiClient {
     });
   }
 
-  async changePassword(payload: { current_password?: string; new_password: string }) {
-    return this.request<{ success: boolean; message: string }>('/auth/change-password/', {
+  async changePassword(payload: { userId?: string; currentPassword?: string; newPassword: string; current_password?: string; new_password?: string }) {
+    return this.request<{ success: boolean; message: string; user?: any }>('/auth/change-password/', {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -96,6 +98,18 @@ class ApiClient {
   async dismissPasswordResetNotice(userId: string) {
     return this.request<{ success: boolean }>(`/auth/users/${userId}/dismiss-notice/`, {
       method: 'POST',
+    });
+  }
+
+  async getMyProfile(userId?: string) {
+    const query = userId ? `?userId=${encodeURIComponent(userId)}` : '';
+    return this.request<any>(`/auth/me/${query}`);
+  }
+
+  async updateMyProfile(updates: any) {
+    return this.request<{ success: boolean; user: any; message?: string }>('/auth/me/', {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
     });
   }
 
@@ -121,7 +135,7 @@ class ApiClient {
   async adminResetPassword(userId: string, payload?: any) {
     return this.request<{ success: boolean; temp_password: string; message: string }>(
       `/admin/users/${userId}/reset-password/`,
-      { 
+      {
         method: 'POST',
         body: payload ? JSON.stringify(payload) : undefined
       }
@@ -176,9 +190,10 @@ class ApiClient {
     });
   }
 
-  async purgeProductionData() {
-    return this.request<{ success: boolean; message: string }>('/admin/purge-production-data/', {
+  async purgeProductionData(options?: SelectivePurgeOptions) {
+    return this.request<{ success: boolean; message: string; purgedCategories?: string[] }>('/admin/purge-production-data/', {
       method: 'POST',
+      body: options ? JSON.stringify(options) : undefined,
     });
   }
 
@@ -200,10 +215,11 @@ class ApiClient {
   }
 
   // --- Phase 2: Catalogue & Multi-Unit Master ---
-  async getCatalogueProducts(params?: { category?: string; search?: string }) {
+  async getCatalogueProducts(params?: { category?: string; search?: string; page_size?: number }) {
     const query = new URLSearchParams();
     if (params?.category) query.append('category', params.category);
     if (params?.search) query.append('search', params.search);
+    query.append('page_size', String(params?.page_size || 10000));
     const qs = query.toString() ? `?${query.toString()}` : '';
     return this.request<any>(`/catalogue/products/${qs}`);
   }
@@ -222,8 +238,28 @@ class ApiClient {
     });
   }
 
+  async deleteCatalogueProduct(id: string) {
+    return this.request<any>(`/catalogue/products/${id}/`, {
+      method: 'DELETE',
+    });
+  }
+
+  async bulkDeleteCatalogueProducts(ids: string[]) {
+    return this.request<any>('/catalogue/products/bulk-delete/', {
+      method: 'POST',
+      body: JSON.stringify({ ids }),
+    });
+  }
+
   async getCategories() {
     return this.request<any[]>('/catalogue/categories/');
+  }
+
+  async createCategory(data: { name: string; code?: string; description?: string }) {
+    return this.request<any>('/catalogue/categories/', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
   }
 
   async getDosageForms() {
@@ -272,7 +308,7 @@ class ApiClient {
 
   // --- Phase 2: Parties & Suppliers ---
   async getSuppliers() {
-    return this.request<any>('/parties/suppliers/');
+    return this.request<any>('/parties/suppliers/?page_size=10000');
   }
 
   async createSupplier(supplierData: any) {
@@ -283,7 +319,7 @@ class ApiClient {
   }
 
   async getCustomers() {
-    return this.request<any>('/parties/customers/');
+    return this.request<any>('/parties/customers/?page_size=10000');
   }
 
   async createCustomer(customerData: any) {
@@ -295,24 +331,37 @@ class ApiClient {
 
 
   // --- Phase 3: Inventory & Batches ---
-  async getBatches(params?: { status?: string; product?: string }) {
+  async getBatches(params?: { status?: string; product?: string; page_size?: number }) {
     const query = new URLSearchParams();
     if (params?.status) query.append('status', params.status);
     if (params?.product) query.append('product', params.product);
+    query.append('page_size', String(params?.page_size || 10000));
     const qs = query.toString() ? `?${query.toString()}` : '';
     return this.request<any>(`/inventory/batches/${qs}`);
   }
 
   async getStockBalances() {
-    return this.request<any>('/inventory/balances/');
+    return this.request<any>('/inventory/balances/?page_size=10000');
   }
 
   async getStockMovements() {
-    return this.request<any>('/inventory/movements/');
+    return this.request<any>('/inventory/movements/?page_size=10000');
   }
 
   async getStockAdjustments() {
-    return this.request<any>('/inventory/adjustments/');
+    return this.request<any>('/inventory/adjustments/?page_size=10000');
+  }
+
+  async deleteBatch(id: string) {
+    return this.request<any>(`/inventory/batches/${id}/`, {
+      method: 'DELETE',
+    });
+  }
+
+  async restoreBatch(id: string) {
+    return this.request<any>(`/inventory/batches/${id}/restore/`, {
+      method: 'POST',
+    });
   }
 
   async allocateFefo(productId: string, quantityBase: number) {
@@ -335,8 +384,8 @@ class ApiClient {
   }
 
   // --- Phase 3: Procurement & PO/GRN ---
-  async getPurchaseOrders() {
-    return this.request<any>('/procurement/orders/');
+  async getPurchaseOrders(includeDeleted: boolean = false) {
+    return this.request<any>(`/procurement/orders/?page_size=10000${includeDeleted ? '&include_deleted=true' : ''}`);
   }
 
   async createPurchaseOrder(poData: { supplier_id: string; lines: any[]; po_number?: string }) {
@@ -346,8 +395,58 @@ class ApiClient {
     });
   }
 
-  async getGoodsReceiptNotes() {
-    return this.request<any>('/procurement/receipts/');
+  async updatePurchaseOrder(poId: string, updates: any) {
+    return this.request<any>(`/procurement/orders/${poId}/`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  }
+
+  async autoSavePurchaseDraft(payload: {
+    po_id?: string;
+    po_number?: string;
+    supplier_id?: string;
+    notes?: string;
+    lines: Array<{
+      product_id?: string;
+      product_name?: string;
+      batch_number?: string;
+      expiry_date?: string;
+      quantity_ordered_base?: number;
+      quantity?: number;
+      qty?: number;
+      unit_cost_base?: number;
+      unit_cost?: number;
+      selling_price?: number;
+    }>;
+  }) {
+    return this.request<any>('/procurement/orders/save_draft/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async approvePurchaseOrder(poId: string, autoReceive: boolean = true) {
+    return this.request<any>(`/procurement/orders/${poId}/approve/`, {
+      method: 'POST',
+      body: JSON.stringify({ auto_receive: autoReceive }),
+    });
+  }
+
+  async deletePurchaseOrder(id: string) {
+    return this.request<any>(`/procurement/orders/${id}/`, {
+      method: 'DELETE',
+    });
+  }
+
+  async restorePurchaseOrder(id: string) {
+    return this.request<any>(`/procurement/orders/${id}/restore/`, {
+      method: 'POST',
+    });
+  }
+
+  async getGoodsReceiptNotes(includeDeleted: boolean = false) {
+    return this.request<any>(`/procurement/receipts/?page_size=10000${includeDeleted ? '&include_deleted=true' : ''}`);
   }
 
   async createGoodsReceiptNote(grnData: {
@@ -370,6 +469,32 @@ class ApiClient {
     });
   }
 
+  async deleteGoodsReceiptNote(id: string) {
+    return this.request<any>(`/procurement/receipts/${id}/`, {
+      method: 'DELETE',
+    });
+  }
+
+  async restoreGoodsReceiptNote(id: string) {
+    return this.request<any>(`/procurement/receipts/${id}/restore/`, {
+      method: 'POST',
+    });
+  }
+
+  async updateGoodsReceiptNote(id: string, updates: any) {
+    return this.request<any>(`/procurement/receipts/${id}/`, {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    });
+  }
+
+  async cleanupDuplicates() {
+    return this.request<any>('/procurement/orders/cleanup_duplicates/', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+  }
+
   // --- Phase 4: Dispensary POS, Sales, Shifts & Returns ---
   async getSalesOrders(params?: { status?: string; customer?: string; search?: string }) {
     const query = new URLSearchParams();
@@ -388,7 +513,7 @@ class ApiClient {
   }
 
   async getCashShifts() {
-    return this.request<any>('/sales/shifts/');
+    return this.request<any>('/sales/shifts/?page_size=10000');
   }
 
   async openCashShift(openingFloat: number = 50) {
@@ -406,7 +531,7 @@ class ApiClient {
   }
 
   async getDraftSales() {
-    return this.request<any>('/sales/drafts/');
+    return this.request<any>('/sales/drafts/?page_size=10000');
   }
 
   async saveDraftSale(draftData: { title: string; notes?: string; cart_payload: any }) {
@@ -417,7 +542,7 @@ class ApiClient {
   }
 
   async getSaleReturns() {
-    return this.request<any>('/sales/returns/');
+    return this.request<any>('/sales/returns/?page_size=10000');
   }
 
   async processSaleReturn(returnData: {
@@ -456,6 +581,7 @@ class ApiClient {
   async getExpenses(params?: { category?: string }) {
     const query = new URLSearchParams();
     if (params?.category) query.append('category', params.category);
+    query.append('page_size', '10000');
     const qs = query.toString() ? `?${query.toString()}` : '';
     return this.request<any>(`/finance/expenses/${qs}`);
   }

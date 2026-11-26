@@ -1,6 +1,6 @@
 from decimal import Decimal
 from rest_framework import viewsets, status
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, action
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 
@@ -20,6 +20,9 @@ class BatchViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):
         qs = super().get_queryset()
+        include_inactive = self.request.query_params.get('include_inactive')
+        if not include_inactive or include_inactive.lower() != 'true':
+            qs = qs.filter(product__is_active=True)
         status_param = self.request.query_params.get('status')
         if status_param:
             qs = qs.filter(status=status_param.upper())
@@ -39,10 +42,84 @@ class BatchViewSet(viewsets.ModelViewSet):
             defaults={'quantity_on_hand_base': batch.initial_quantity_base}
         )
 
+    def destroy(self, request, *args, **kwargs):
+        batch = self.get_object()
+        user = request.user if request.user.is_authenticated else User.objects.first()
+        from django.db import transaction
+        from apps.audit.services import log_audit_event
+        from apps.inventory.models import StockBalance, StockMovement
+        with transaction.atomic():
+            balance = StockBalance.objects.filter(branch=batch.branch, product=batch.product, batch=batch).first()
+            prev_qty = balance.quantity_on_hand_base if balance else batch.initial_quantity_base
+            if balance:
+                balance.quantity_on_hand_base = Decimal('0')
+                balance.save()
+            batch.status = 'ARCHIVED'
+            batch.save()
+            StockMovement.objects.create(
+                branch=batch.branch,
+                batch=batch,
+                movement_type='DISPOSAL',
+                quantity_change_base=-prev_qty,
+                balance_after_base=Decimal('0'),
+                reference_type='BATCH_VOID',
+                reference_id=batch.id,
+                unit_cost_snapshot=batch.unit_cost_base,
+                total_cost_snapshot=prev_qty * batch.unit_cost_base,
+                performed_by=user,
+                notes=f"Batch {batch.batch_number} archived and removed from stock"
+            )
+            log_audit_event(
+                module='inventory',
+                action_type='BATCH_ARCHIVED',
+                target_identifier=batch.batch_number,
+                description=f"Archived batch {batch.batch_number} for {batch.product.brand_name} and deducted {prev_qty} units from stock",
+                actor=user,
+                branch=batch.branch
+            )
+        return Response({'success': True, 'id': str(batch.id), 'batch_number': batch.batch_number})
+
+    @action(detail=True, methods=['post'])
+    def restore(self, request, pk=None):
+        batch = self.get_object()
+        user = request.user if request.user.is_authenticated else User.objects.first()
+        from django.db import transaction
+        from apps.audit.services import log_audit_event
+        from apps.inventory.models import StockBalance
+        with transaction.atomic():
+            batch.status = 'ACTIVE'
+            batch.save()
+            balance, _ = StockBalance.objects.get_or_create(
+                branch=batch.branch,
+                product=batch.product,
+                batch=batch,
+                defaults={'quantity_on_hand_base': batch.initial_quantity_base}
+            )
+            if balance.quantity_on_hand_base == 0:
+                balance.quantity_on_hand_base = batch.initial_quantity_base
+                balance.save()
+
+            log_audit_event(
+                module='inventory',
+                action_type='BATCH_RESTORED',
+                target_identifier=batch.batch_number,
+                description=f"Restored batch {batch.batch_number} for {batch.product.brand_name} back to active inventory",
+                actor=user,
+                branch=batch.branch
+            )
+        return Response({'success': True, 'batch_number': batch.batch_number})
+
 class StockBalanceViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = StockBalance.objects.all().select_related('product', 'batch', 'batch__storage_location').order_by('product__brand_name')
     serializer_class = StockBalanceSerializer
     permission_classes = [AllowAny]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        include_inactive = self.request.query_params.get('include_inactive')
+        if not include_inactive or include_inactive.lower() != 'true':
+            qs = qs.filter(product__is_active=True)
+        return qs
 
 class StockMovementViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = StockMovement.objects.all().select_related('batch', 'batch__product', 'performed_by').order_by('-created_at')

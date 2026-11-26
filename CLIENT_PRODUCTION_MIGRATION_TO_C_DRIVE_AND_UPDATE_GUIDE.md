@@ -1,7 +1,8 @@
+
 # Client Production Migration to C:\GreenLife & Complete Update Guide
 
-**Document Version:** 2.5 (September 2026)  
-**System Target:** Client Production Workstation (Windows 10 / 11)  
+**Document Version:** 2.5 (September 2026)
+**System Target:** Client Production Workstation (Windows 10 / 11)
 **Objective:** Relocate the production application from the Desktop to `C:\GreenLife`, apply all Docker updates offline, install the silent desktop launcher with the animated splash screen, configure Windows boot auto-start, and enforce strict login authentication **with 100% zero data loss**.
 
 ---
@@ -36,27 +37,28 @@
 
 ## 2. Phase 1: On Your Developer PC (Prepare the USB Drive)
 
-Plug your USB flash drive into your computer and copy the following files from:  
+Plug your USB flash drive into your computer and copy the following files from:
 `c:\Users\Grandeville\Desktop\GreenLifeAi_Pharmacy_Management_System\`
 
 Copy these files onto the root of the USB drive:
 
-| File / Folder | Description |
-| :--- | :--- |
-| **`greenlife_images.tar`** | 351 MB archive containing the updated frontend & backend containers |
-| **`Update-GreenLife-System.bat`** | Syntax-safe zero-data-loss production system updater |
-| **`docker-compose.yml`** | Production Docker configuration with hardcoded image tags |
-| **`Launch-GreenLife.vbs`** | Invisible launcher wrapper (zero CMD prompt) |
-| **`Launch-GreenLife.bat`** | Launcher with Shift-key detection and splash screen trigger |
-| **`Install-Desktop-Icon.bat`** | 1-click desktop shortcut installer |
-| **`Admin-Console.bat`** | Interactive Super Admin operations console |
-| **`assets\`** | Folder containing `splash.html` (animated loading screen) |
+| File / Folder                             | Description                                                         |
+| :---------------------------------------- | :------------------------------------------------------------------ |
+| **`greenlife_images.tar`**        | 351 MB archive containing the updated frontend & backend containers |
+| **`Update-GreenLife-System.bat`** | Syntax-safe zero-data-loss production system updater                |
+| **`docker-compose.yml`**          | Production Docker configuration with hardcoded image tags           |
+| **`Launch-GreenLife.vbs`**        | Invisible launcher wrapper (zero CMD prompt)                        |
+| **`Launch-GreenLife.bat`**        | Launcher with Shift-key detection and splash screen trigger         |
+| **`Install-Desktop-Icon.bat`**    | 1-click desktop shortcut installer                                  |
+| **`Admin-Console.bat`**           | Interactive Super Admin operations console                          |
+| **`assets\`**                     | Folder containing`splash.html` (animated loading screen)          |
 
 ---
 
 ## 3. Phase 2: On the Client PC (Step-by-Step Execution)
 
 ### Step 1: Move the Folder from Desktop to `C:\`
+
 1. Close any open GreenLife browser windows on the client PC.
 2. Locate the project folder on the Desktop:
    ```text
@@ -69,11 +71,13 @@ Copy these files onto the root of the USB drive:
    ```text
    GreenLife
    ```
+
    *(Your clean production path is now permanently: **`C:\GreenLife\`**)*.
 
 ---
 
 ### Step 2: Copy Updated Files from USB into `C:\GreenLife`
+
 1. Plug your USB drive into the client PC.
 2. Select all the files you copied onto the USB in Phase 1.
 3. Paste them into:
@@ -85,6 +89,7 @@ Copy these files onto the root of the USB drive:
 ---
 
 ### Step 3: Run the Production System Updater
+
 1. Inside `C:\GreenLife\`, double-click:
    ```text
    Update-GreenLife-System.bat
@@ -101,6 +106,7 @@ Copy these files onto the root of the USB drive:
 ---
 
 ### Step 4: Create the Clean Desktop Shortcut
+
 1. Still inside `C:\GreenLife\`, double-click:
    ```text
    Install-Desktop-Icon.bat
@@ -115,7 +121,9 @@ Copy these files onto the root of the USB drive:
 ---
 
 ### Step 5: (Optional & Recommended) Hide the `C:\GreenLife` Folder
+
 To prevent staff from browsing, modifying, or accidentally deleting system files:
+
 1. Open **File Explorer** and navigate to **Local Disk (C:)**.
 2. Right-click the **`GreenLife`** folder and select **Properties**.
 3. Under the **General** tab (Attributes at the bottom), check the box for **Hidden**.
@@ -126,11 +134,12 @@ To prevent staff from browsing, modifying, or accidentally deleting system files
 ---
 
 ### Step 6: Configure Docker Desktop to Auto-Start Silently on PC Boot
+
 1. Open **Docker Desktop** from the Windows Start Menu.
 2. Click the **Gear icon (Settings)** at the top right of the Docker window.
 3. Under the **General** settings tab, ensure the following are checked:
-   - [x] **Start Docker Desktop when you sign in**
-   - [x] **Open Docker Desktop in the background** *(or Start minimized to system tray)*
+   - [X] **Start Docker Desktop when you sign in**
+   - [X] **Open Docker Desktop in the background** *(or Start minimized to system tray)*
 4. Click **Apply & restart**.
 5. *Result:* Every morning when staff turn on the computer and log in, Docker Desktop and all GreenLife containers automatically start in the background before anyone opens the app.
 
@@ -141,6 +150,7 @@ To prevent staff from browsing, modifying, or accidentally deleting system files
 Verify the system by testing these 3 flows on the client PC:
 
 ### Test 1: Standard Staff Daily Launch
+
 1. Double-click the **`GreenLife AI Pharmacy`** desktop icon.
 2. **Verify:** **Zero black CMD prompt appears.**
 3. **Verify:** The branded **GreenLife Splash Screen** appears with the animated loading bar.
@@ -150,6 +160,7 @@ Verify the system by testing these 3 flows on the client PC:
 ---
 
 ### Test 2: Super Admin Live Terminal Access (Shift Key Override)
+
 1. Close the browser.
 2. **Hold down the `Shift` key** on your keyboard while double-clicking the **`GreenLife AI Pharmacy`** desktop icon.
 3. **Verify:** The splash screen is bypassed and the live **Super Admin Operations Console** (`Admin-Console.bat`) opens immediately in a Command Prompt window.
@@ -157,6 +168,7 @@ Verify the system by testing these 3 flows on the client PC:
 ---
 
 ### Test 3: Super Admin Live Telemetry (Login Screen Easter Egg)
+
 1. Open the app to the Login Page.
 2. Click the **"Enterprise v2.4"** badge or **"G+"** logo **3 times consecutively** *(or press **`Ctrl + Shift + F12`**)*.
 3. In the password prompt, enter: `Admin1224`.
@@ -166,12 +178,12 @@ Verify the system by testing these 3 flows on the client PC:
 
 ## 5. Summary of Client Workstation State
 
-| Item | Previous State | New Production State |
-| :--- | :--- | :--- |
-| **Folder Location** | Cluttered on Desktop (`... - Copy`) | Cleanly relocated to `C:\GreenLife\` (Hidden) |
-| **Desktop Appearance** | Folders, batch files, scripts exposed | **Single official icon:** `GreenLife AI Pharmacy` |
-| **Startup Behavior** | Manual script execution required | **Auto-starts silently on PC boot** in background |
-| **App Launching** | Black CMD prompt with scrolling code | **Zero terminal**, branded loading splash screen |
-| **Authentication** | Auto-logged into Super Admin | **Strict Login Page**, individual staff credentials |
-| **Super Admin Telemetry**| Difficult to access or required scripts | **4 instant access methods** (Shift launch, hotkeys, in-app) |
-| **Client Data Integrity** | N/A | **100% Zero Data Loss Guaranteed** |
+| Item                            | Previous State                          | New Production State                                               |
+| :------------------------------ | :-------------------------------------- | :----------------------------------------------------------------- |
+| **Folder Location**       | Cluttered on Desktop (`... - Copy`)   | Cleanly relocated to`C:\GreenLife\` (Hidden)                     |
+| **Desktop Appearance**    | Folders, batch files, scripts exposed   | **Single official icon:** `GreenLife AI Pharmacy`          |
+| **Startup Behavior**      | Manual script execution required        | **Auto-starts silently on PC boot** in background            |
+| **App Launching**         | Black CMD prompt with scrolling code    | **Zero terminal**, branded loading splash screen             |
+| **Authentication**        | Auto-logged into Super Admin            | **Strict Login Page**, individual staff credentials          |
+| **Super Admin Telemetry** | Difficult to access or required scripts | **4 instant access methods** (Shift launch, hotkeys, in-app) |
+| **Client Data Integrity** | N/A                                     | **100% Zero Data Loss Guaranteed**                           |

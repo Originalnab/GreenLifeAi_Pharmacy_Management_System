@@ -61,6 +61,44 @@ def storage_locations_view(request):
             return Response(serializer.data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
+@api_view(['GET', 'PATCH', 'PUT', 'DELETE'])
+@permission_classes([AllowAny])
+def storage_location_detail_view(request, location_id):
+    try:
+        loc = StorageLocation.objects.get(id=location_id)
+    except StorageLocation.DoesNotExist:
+        return Response({'error': 'Storage location not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+    if request.method == 'GET':
+        return Response(StorageLocationSerializer(loc).data)
+
+    elif request.method in ['PATCH', 'PUT']:
+        serializer = StorageLocationSerializer(loc, data=request.data, partial=True)
+        if serializer.is_valid():
+            serializer.save()
+            log_audit_event(
+                module='administration',
+                action_type='STORAGE_LOCATION_UPDATED',
+                target_identifier=str(loc.id),
+                description=f"Updated storage facility: {loc.name} ({loc.code})",
+                actor_name=request.data.get('actorName', 'Admin')
+            )
+            return Response(serializer.data)
+        return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+    elif request.method == 'DELETE':
+        loc_name = loc.name
+        loc_code = loc.code
+        loc.delete()
+        log_audit_event(
+            module='administration',
+            action_type='STORAGE_LOCATION_DELETED',
+            target_identifier=str(location_id),
+            description=f"Deleted storage facility: {loc_name} ({loc_code})",
+            actor_name=request.data.get('actorName', 'Admin')
+        )
+        return Response({'success': True, 'message': 'Storage location deleted.'}, status=status.HTTP_204_NO_CONTENT)
+
 @api_view(['GET', 'POST'])
 @permission_classes([AllowAny])
 def staff_users_view(request):
@@ -133,6 +171,53 @@ def staff_users_view(request):
             'temporaryPassword': temp_password,
             'message': 'Staff account created successfully.'
         }, status=status.HTTP_201_CREATED)
+
+@api_view(['GET', 'PATCH', 'PUT', 'DELETE'])
+@permission_classes([AllowAny])
+def staff_user_detail_view(request, user_id):
+    try:
+        user = User.objects.get(id=user_id)
+    except User.DoesNotExist:
+        return Response({'error': 'Staff user not found.'}, status=status.HTTP_404_NOT_FOUND)
+
+    if request.method == 'GET':
+        return Response(UserSerializer(user).data)
+
+    elif request.method in ['PATCH', 'PUT']:
+        data = request.data
+        for field in ['first_name', 'last_name', 'middle_name', 'phone', 'alternate_phone', 'email', 'license_number', 'role', 'primary_role']:
+            if field in data:
+                setattr(user, field, data[field])
+        if 'name' in data:
+            user.name = data['name']
+        elif 'first_name' in data or 'last_name' in data:
+            user.name = f"{user.first_name} {user.last_name}".strip()
+        user.save()
+
+        log_audit_event(
+            module='administration',
+            action_type='STAFF_USER_UPDATED',
+            target_identifier=str(user.id),
+            description=f"Updated profile for staff member {user.name}",
+            actor_name=request.data.get('adminName', 'Admin')
+        )
+        return Response(UserSerializer(user).data)
+
+    elif request.method == 'DELETE':
+        if user.role == 'Super Admin':
+            active_super_admins = User.objects.filter(role='Super Admin', is_active=True).exclude(id=user.id).count()
+            if active_super_admins == 0:
+                return Response({'error': 'Cannot delete the only Super Admin.'}, status=status.HTTP_400_BAD_REQUEST)
+        user_name = user.name
+        user.delete()
+        log_audit_event(
+            module='administration',
+            action_type='STAFF_USER_DELETED',
+            target_identifier=str(user_id),
+            description=f"Deleted staff member {user_name}",
+            actor_name=request.data.get('adminName', 'Admin')
+        )
+        return Response({'success': True, 'message': 'Staff user deleted.'}, status=status.HTTP_204_NO_CONTENT)
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
@@ -280,56 +365,178 @@ def custom_roles_view(request):
 @permission_classes([AllowAny])
 def purge_production_data_view(request):
     """
-    Safely purges operational/transactional records from PostgreSQL while preserving
-    staff users, credentials, RBAC roles, organization premises profiles, and storage facilities.
+    Safely purges operational/transactional records from PostgreSQL.
+    Supports granular selective purging based on 'categories' and 'subfeatures' in request.data.
+    Always protects Super Admin account ('Admink19' / 'superadmin').
     """
     from django.db import transaction
-    from apps.sales.models import Sale, SaleItem, PaymentTender, CashShift
+    from apps.sales.models import Sale, SaleLine, SaleTender, CashShift, DraftSale, SaleReturn, CustomerCreditNote, CreditPayment
     from apps.procurement.models import PurchaseOrder, PurchaseOrderLine, GoodsReceiptNote, GoodsReceiptLine
-    from apps.inventory.models import Batch, StockBalance, StockMovement
-    from apps.catalogue.models import Product, ProductPackagingUnit, StockAlertRule, ImportJob, Category
+    from apps.inventory.models import Batch, StockBalance, StockMovement, StockAdjustment
+    from apps.catalogue.models import Product, ProductPackagingUnit, StockAlertRule, ImportJob, Category, UnitOfMeasure, DosageForm, DosagePreset
     from apps.parties.models import Supplier, Customer
-    from apps.finance.models import Expense, BusinessLoan, DailyCashUp
+    from apps.finance.models import Expense, ExpenseCategory, BusinessLoan, DailyCashUp
+    from apps.authentication.models import User, CustomRole
+    from apps.administration.models import StorageLocation
+    from apps.audit.models import AuditEvent
+
+    categories = request.data.get('categories')
+    subfeatures = request.data.get('subfeatures', {})
+
+    is_selective = (isinstance(categories, list) and len(categories) > 0) or (isinstance(subfeatures, dict) and len(subfeatures) > 0)
+
+    def should_purge(sub_key, parent_cat):
+        if isinstance(subfeatures, dict) and len(subfeatures) > 0:
+            if sub_key in subfeatures:
+                return bool(subfeatures[sub_key])
+        if isinstance(categories, list) and len(categories) > 0:
+            return parent_cat in categories
+        return not is_selective
 
     try:
         with transaction.atomic():
-            # 1. Sales & Cashier shifts
-            PaymentTender.objects.all().delete()
-            SaleItem.objects.all().delete()
-            Sale.objects.all().delete()
-            CashShift.objects.all().delete()
+            purged = []
 
-            # 2. Procurement
-            GoodsReceiptLine.objects.all().delete()
-            GoodsReceiptNote.objects.all().delete()
-            PurchaseOrderLine.objects.all().delete()
-            PurchaseOrder.objects.all().delete()
+            # 1. Sales Transactions & Invoices
+            if should_purge('sales_invoices', 'sales'):
+                SaleTender.objects.all().delete()
+                SaleLine.objects.all().delete()
+                SaleReturn.objects.all().delete()
+                CustomerCreditNote.objects.all().delete()
+                CreditPayment.objects.all().delete()
+                Sale.objects.all().delete()
+                purged.append('sales_invoices')
 
-            # 3. Inventory (Batches & physical stock balances reset to 0)
-            StockMovement.objects.all().delete()
-            StockBalance.objects.all().delete()
-            Batch.objects.all().delete()
+            # 1b. Draft & Held Sales Carts
+            if should_purge('sales_drafts', 'sales'):
+                DraftSale.objects.all().delete()
+                purged.append('sales_drafts')
 
-            # 4. Import logs & alerts (Product catalogue, categories, and packaging rules PRESERVED)
-            ImportJob.objects.all().delete()
+            # 1c. Cashier Shifts (Can only be deleted if Sales are deleted or don't exist)
+            if should_purge('sales_shifts', 'sales'):
+                if not Sale.objects.exists():
+                    CashShift.objects.all().delete()
+                    purged.append('sales_shifts')
 
-            # 5. Operational Finance & Test Customers (Suppliers preserved as master vendor directory)
-            Customer.objects.all().delete()
-            Expense.objects.all().delete()
-            BusinessLoan.objects.all().delete()
-            DailyCashUp.objects.all().delete()
+            # 2. Procurement (GRNs first, then Purchase Orders)
+            if should_purge('procurement_grns', 'procurement'):
+                GoodsReceiptLine.objects.all().delete()
+                GoodsReceiptNote.objects.all().delete()
+                purged.append('procurement_grns')
 
+            if should_purge('procurement_orders', 'procurement'):
+                PurchaseOrderLine.objects.all().delete()
+                PurchaseOrder.objects.all().delete()
+                purged.append('procurement_orders')
+
+            # 3. Inventory Movements & Adjustments
+            if should_purge('inventory_movements', 'inventory_batches'):
+                StockAdjustment.objects.all().delete()
+                StockMovement.objects.all().delete()
+                purged.append('inventory_movements')
+
+            # 3b. Physical Batches & Stock Balances
+            if should_purge('inventory_batches', 'inventory_batches'):
+                # Ensure movements are deleted first to satisfy batch references
+                StockMovement.objects.all().delete()
+                StockBalance.objects.all().delete()
+                Batch.objects.all().delete()
+                purged.append('inventory_batches')
+
+            # 3c. Storage Locations / Bins
+            if should_purge('inventory_storage', 'inventory_batches'):
+                StorageLocation.objects.all().delete()
+                purged.append('inventory_storage')
+
+            # 4. Finance & Accounts
+            if should_purge('finance_expenses', 'finance_expenses'):
+                Expense.objects.all().delete()
+                purged.append('finance_expenses')
+
+            if should_purge('finance_expense_categories', 'finance_expenses'):
+                if not Expense.objects.exists():
+                    ExpenseCategory.objects.all().delete()
+                    purged.append('finance_expense_categories')
+
+            if should_purge('finance_loans', 'finance_expenses'):
+                BusinessLoan.objects.all().delete()
+                purged.append('finance_loans')
+
+            if should_purge('finance_cashup', 'finance_expenses'):
+                DailyCashUp.objects.all().delete()
+                purged.append('finance_cashup')
+
+            # 5. Product Formulary & Catalogue
+            if should_purge('catalogue_alert_rules', 'catalogue_products'):
+                StockAlertRule.objects.all().delete()
+                purged.append('catalogue_alert_rules')
+
+            if should_purge('catalogue_products', 'catalogue_products'):
+                StockAlertRule.objects.all().delete()
+                ImportJob.objects.all().delete()
+                ProductPackagingUnit.objects.all().delete()
+                Product.objects.all().delete()
+                purged.append('catalogue_products')
+            elif not is_selective:
+                ImportJob.objects.all().delete()
+
+            # 5b. Therapeutic Categories (can be wiped or kept)
+            if should_purge('catalogue_categories', 'catalogue_categories'):
+                if not Product.objects.exists():
+                    Category.objects.all().delete()
+                    purged.append('catalogue_categories')
+
+            # 5c. Units of Measure, Dosage Forms & Presets (can be wiped or kept)
+            if should_purge('catalogue_units', 'catalogue_products'):
+                if not Product.objects.exists():
+                    DosagePreset.objects.all().delete()
+                    DosageForm.objects.all().delete()
+                    UnitOfMeasure.objects.all().delete()
+                    purged.append('catalogue_units')
+
+            if should_purge('catalogue_presets', 'catalogue_products'):
+                DosagePreset.objects.all().delete()
+                purged.append('catalogue_presets')
+
+            # 6. Commercial Parties (Customers & Suppliers)
+            if should_purge('parties_customers', 'parties_customers'):
+                Customer.objects.all().delete()
+                purged.append('parties_customers')
+
+            if should_purge('parties_suppliers', 'parties_suppliers'):
+                Supplier.objects.all().delete()
+                purged.append('parties_suppliers')
+
+            # 7. Staff Users (strictly protecting Admink19 / superadmin)
+            if should_purge('users_staff', 'users_staff'):
+                User.objects.exclude(
+                    username__in=['Admink19', 'admink19', 'superadmin', 'Superadmin']
+                ).exclude(is_superuser=True).delete()
+                purged.append('users_staff')
+
+            # 8. Custom Roles
+            if should_purge('roles_custom', 'roles_permissions'):
+                CustomRole.objects.all().delete()
+                purged.append('roles_custom')
+
+            # 9. Audit Logs
+            if should_purge('system_logs', 'system_logs'):
+                AuditEvent.objects.all().delete()
+                purged.append('system_logs')
+
+            actor = request.data.get('actorName', 'Super Admin')
             log_audit_event(
                 module='administration',
                 action_type='PRODUCTION_DATA_PURGED',
                 target_identifier='DATABASE_PURGE',
-                description='Production operational database tables purged to zero after safety backup guarantee',
-                actor_name=request.data.get('actorName', 'Super Admin')
+                description=f'Selective system reset executed for: {", ".join(purged)}',
+                actor_name=actor
             )
 
         return Response({
             'success': True,
-            'message': 'Production operational records successfully purged to 0.'
+            'purgedCategories': purged,
+            'message': f'System data successfully purged for {len(purged)} selected components.'
         })
     except Exception as e:
         return Response({'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)

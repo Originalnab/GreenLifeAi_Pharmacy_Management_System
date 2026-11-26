@@ -30,16 +30,24 @@ class ExpenseViewSet(viewsets.ModelViewSet):
         approver = request.user if request.user.is_authenticated else User.objects.filter(role__in=['Super Admin', 'Pharmacy Admin']).first() or User.objects.first()
 
         voucher_no = f"EXP-{uuid.uuid4().hex[:6].upper()}"
-        amount = Decimal(str(request.data['amount']))
+        amount = Decimal(str(request.data.get('amount', 0)))
+
+        category_id = request.data.get('category_id') or request.data.get('category') or request.data.get('categoryId')
+        if not category_id:
+            first_cat = ExpenseCategory.objects.first()
+            category_id = first_cat.id if first_cat else None
+
+        disbursed_to = request.data.get('disbursed_to') or request.data.get('payee') or 'General Payee'
+        purpose = request.data.get('purpose') or request.data.get('notes') or 'Operational expense disbursement'
 
         expense = Expense.objects.create(
             branch=branch,
-            category_id=request.data['category_id'],
+            category_id=category_id,
             voucher_number=request.data.get('voucher_number', voucher_no),
             amount=amount,
             payment_method=request.data.get('payment_method', 'CASH'),
-            disbursed_to=request.data['disbursed_to'],
-            purpose=request.data['purpose'],
+            disbursed_to=disbursed_to,
+            purpose=purpose,
             approved_by=approver,
             receipt_url=request.data.get('receipt_url')
         )

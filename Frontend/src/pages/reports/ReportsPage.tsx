@@ -169,7 +169,13 @@ export const ReportsPage: React.FC = () => {
 
     switch (activeTab) {
       case 'sales_summary': {
-        const filtered = sales.filter(s => isDateWithinPeriod(s.createdAt, filterState.period, filterState.startDate, filterState.endDate));
+        const filtered = sales.filter(s => {
+          if (!isDateWithinPeriod(s.createdAt, filterState.period, filterState.startDate, filterState.endDate)) return false;
+          if (filterState.cashierFilter && filterState.cashierFilter !== 'ALL') {
+            if (s.cashierName !== filterState.cashierFilter) return false;
+          }
+          return true;
+        });
         const total = filtered.reduce((acc, s) => acc + s.total, 0);
         summaryStats = [
           { label: 'Realized Revenue', value: formatCurrency(total) },
@@ -370,6 +376,10 @@ export const ReportsPage: React.FC = () => {
     return { title, subtitle, dateLabel, summaryStats, tableHeaders, tableRows };
   }, [activeTab, activeTabMeta, filterState, sales, products, batches, expenses, loans, suppliers, customers, shifts, purchaseOrders, creditSales, users, formatCurrency, systemProfile]);
 
+  const cashierFilterOptions = useMemo(() => {
+    return users.map(u => ({ label: `${u.name} (${u.role})`, value: u.name }));
+  }, [users]);
+
   const handleExportCSV = () => {
     downloadCSV(
       `${activeTab}_report_${new Date().toISOString().slice(0, 10)}.csv`,
@@ -466,6 +476,7 @@ export const ReportsPage: React.FC = () => {
         onExportCSV={handleExportCSV}
         onPrint={handlePrint}
         title={activeTabMeta.label}
+        cashierFilterOptions={['sales_summary', 'sales_shifts'].includes(activeTab) ? cashierFilterOptions : undefined}
       />
 
       {/* Dynamic Tab Render */}

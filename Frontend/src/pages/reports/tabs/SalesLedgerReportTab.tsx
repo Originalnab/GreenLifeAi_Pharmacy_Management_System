@@ -10,13 +10,34 @@ import { Pagination } from '../../../components/common/Pagination';
 import { usePagination } from '../../../hooks/usePagination';
 
 export const SalesLedgerReportTab: React.FC<{ filterState: ReportFilterState }> = ({ filterState }) => {
-  const { shifts, sales, formatCurrency } = usePharmacy();
+  const { shifts, sales, formatCurrency, currentUser } = usePharmacy();
+
+  const isSuperAdmin = 
+    currentUser.role === 'Super Admin' || 
+    currentUser.username?.toLowerCase() === 'admink19' || 
+    currentUser.username === 'superadmin' || 
+    currentUser.primaryRole === 'Super Admin' ||
+    (Array.isArray(currentUser.assignedRoles) && currentUser.assignedRoles.includes('Super Admin'));
+
+  const isPharmacyAdmin = currentUser.role === 'Pharmacy Admin' || currentUser.primaryRole === 'Pharmacy Admin';
+  const isManager = currentUser.role === 'Manager' || currentUser.primaryRole === 'Manager';
+  const canViewAllStaff = isSuperAdmin || isPharmacyAdmin || isManager;
 
   // Filter Shifts
   const filteredShifts = useMemo(() => {
     return shifts.filter(s => {
       const within = isDateWithinPeriod(s.startTime, filterState.period, filterState.startDate, filterState.endDate);
       if (!within) return false;
+
+      // Role and Cashier Scoping
+      if (!canViewAllStaff) {
+        const matchOwn = 
+          (s.cashierName && s.cashierName.toLowerCase() === currentUser.name?.toLowerCase()) ||
+          s.cashierId === currentUser.id;
+        if (!matchOwn) return false;
+      } else if (filterState.cashierFilter && filterState.cashierFilter !== 'ALL') {
+        if (s.cashierName !== filterState.cashierFilter) return false;
+      }
 
       if (filterState.searchQuery.trim()) {
         const q = filterState.searchQuery.toLowerCase();
@@ -32,7 +53,7 @@ export const SalesLedgerReportTab: React.FC<{ filterState: ReportFilterState }> 
 
       return true;
     });
-  }, [shifts, filterState]);
+  }, [shifts, filterState, canViewAllStaff, currentUser]);
 
   const {
     currentPage,

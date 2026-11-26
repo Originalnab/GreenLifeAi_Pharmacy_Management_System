@@ -4,10 +4,14 @@ import {
   CreditCard, Banknote, ArrowRightLeft, UserCheck, 
   FileText, CheckCircle2, Printer, X, ShieldAlert,
   Save, RotateCcw, ChevronDown, Zap, Bookmark, FileSpreadsheet, Smartphone,
-  Receipt, Clock, Copy, Check
+  Receipt, Clock, Copy, Check, Download
 } from 'lucide-react';
 import { usePharmacy } from '../../context/PharmacyContext';
 import { CartItem, Product, ProductPackagingTier, PaymentTender, Sale, Customer, DraftSale } from '../../types';
+import { ThermalReceipt } from '../../components/receipt/ThermalReceipt';
+import { PrintPortal } from '../../components/receipt/PrintPortal';
+import { printReceiptElement } from '../../utils/printReceipt';
+import { downloadReceiptAsPdf } from '../../utils/receiptPdf';
 
 const DEFAULT_WALK_IN_CUSTOMER: Customer = {
   id: 'walk_in',
@@ -156,19 +160,34 @@ export const PointOfSalePage: React.FC = () => {
 
   // Filter products
   const filteredProducts = products.filter(p => {
+    if (p.isActive === false) return false;
     const matchesSearch = 
       p.brandName.toLowerCase().includes(searchTerm.toLowerCase()) ||
       p.genericName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      p.barcode.includes(searchTerm) ||
-      p.sku.toLowerCase().includes(searchTerm.toLowerCase());
+      (p.barcode && p.barcode.includes(searchTerm)) ||
+      (p.sku && p.sku.toLowerCase().includes(searchTerm.toLowerCase()));
     const matchesCat = selectedCategory === 'ALL' || p.categoryId === selectedCategory;
-    return matchesSearch && matchesCat && p.availableQuantity > 0;
+    // Only count ACTIVE or NEAR_EXPIRY batches from APPROVED purchase orders.
+    // PENDING batches are excluded — their products must NOT show in POS.
+    const activeBatches = batches.filter(b =>
+      (b.productId === p.id || (b.productName && p.brandName && b.productName.toLowerCase() === p.brandName.toLowerCase())) &&
+      (b.status === 'ACTIVE' || b.status === 'NEAR_EXPIRY')
+    );
+    const batchStockSum = activeBatches.reduce((sum, b) => sum + (b.availableQuantity ?? b.quantityOnHand ?? 0), 0);
+    // No fallback to p.availableQuantity — stock must come exclusively from approved active batches.
+    return matchesSearch && matchesCat && batchStockSum > 0;
   });
 
   // Add product to cart with primary packaging tier & strict FEFO batch
   const addToCart = (product: Product, targetTier?: ProductPackagingTier) => {
+    // Strictly only use ACTIVE or NEAR_EXPIRY batches with available stock.
+    // PENDING / QUARANTINED / EXPIRED / DISPOSED / ARCHIVED are excluded.
     const productBatches = batches
-      .filter(b => b.productId === product.id && b.status !== 'QUARANTINED' && b.status !== 'EXPIRED' && b.status !== 'DISPOSED' && b.availableQuantity > 0)
+      .filter(b =>
+        (b.productId === product.id || (b.productName && product.brandName && b.productName.toLowerCase() === product.brandName.toLowerCase())) &&
+        (b.status === 'ACTIVE' || b.status === 'NEAR_EXPIRY') &&
+        ((b.availableQuantity || 0) > 0 || (b.quantityOnHand || 0) > 0)
+      )
       .sort((a, b) => new Date(a.expiryDate).getTime() - new Date(b.expiryDate).getTime());
 
     if (productBatches.length === 0) {
@@ -649,9 +668,19 @@ export const PointOfSalePage: React.FC = () => {
                         <span className="text-[9px] text-slate-400 block font-medium">/{primaryTier.unitName}</span>
                       )}
                     </div>
-                    <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/50 px-1.5 py-0.5 rounded">
-                      {prod.availableQuantity} {prod.baseUnit}s
-                    </span>
+                    {(() => {
+                      // Show only stock from ACTIVE/NEAR_EXPIRY approved batches on POS cards.
+                      const cardActiveBatches = batches.filter(b =>
+                        (b.productId === prod.id || (b.productName && prod.brandName && b.productName.toLowerCase() === prod.brandName.toLowerCase())) &&
+                        (b.status === 'ACTIVE' || b.status === 'NEAR_EXPIRY')
+                      );
+                      const displayStock = cardActiveBatches.reduce((sum, b) => sum + (b.availableQuantity ?? b.quantityOnHand ?? 0), 0);
+                      return (
+                        <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/50 px-1.5 py-0.5 rounded">
+                          {displayStock} {prod.baseUnit}s
+                        </span>
+                      );
+                    })()}
                   </div>
 
                   {/* 1-Tap Fast Dispensing Tier Buttons for Cashier */}
@@ -1238,149 +1267,43 @@ export const PointOfSalePage: React.FC = () => {
             </div>
 
             {/* Printable Receipt Paper Simulation */}
-            <div 
-              id="printable-receipt" 
-              className={`bg-white text-black p-3 font-mono text-[11px] leading-tight space-y-2 border border-dashed border-slate-300 ${
-                printerConfig.paperSize === '58mm' ? 'print-58mm' : printerConfig.paperSize === 'A4' ? 'print-a4' : 'print-80mm'
-              }`}
-            >
-              {/* Training Demo Watermark */}
-              {operatingMode === 'DEMO' && (
-                <div className="border border-dashed border-amber-600 text-amber-700 bg-amber-50 p-1 text-center font-bold text-[9px] mb-1 tracking-widest uppercase">
-                  *** TRAINING & DEMO RECEIPT - NOT FOR SALE ***
-                </div>
-              )}
+            <ThermalReceipt
+              id="printable-receipt"
+              sale={completedSale}
+              isReprint={isReprintMode}
+            />
 
-              {/* Duplicate / Reprint Banner */}
-              {isReprintMode && (
-                <div className="border border-dashed border-purple-600 text-purple-800 bg-purple-50 p-1 text-center font-bold text-[9px] mb-1 tracking-widest uppercase">
-                  *** DUPLICATE / REPRINT RECEIPT COPY ***
-                </div>
-              )}
-
-              <div className="text-center space-y-0.5">
-                {printerConfig.showLogo && (
-                  systemProfile.logoUrl ? (
-                    <img
-                      src={systemProfile.logoUrl}
-                      alt="Dispensary Logo"
-                      className="max-h-12 max-w-[140px] mx-auto object-contain mb-1"
-                    />
-                  ) : (
-                    <div className="w-8 h-8 rounded-lg bg-black text-white mx-auto flex items-center justify-center font-bold text-xs mb-1">
-                      G+
-                    </div>
-                  )
-                )}
-                <p className="font-extrabold text-sm uppercase tracking-tight">
-                  {systemProfile.branchName || systemProfile.tradeName}
-                </p>
-                <p className="text-[10px]">{systemProfile.address}</p>
-                <p className="text-[10px]">Tel: {systemProfile.phone}</p>
-                {printerConfig.showPremisesLicense !== false && systemProfile.premisesLicense && (
-                  <p className="text-[9px] font-bold">Premises Lic: {systemProfile.premisesLicense}</p>
-                )}
-                {printerConfig.showHeaderNote !== false && printerConfig.headerNote && (
-                  <p className="text-[8px] text-slate-500 italic">{printerConfig.headerNote}</p>
-                )}
-              </div>
-
-              <div className="border-t border-b border-dashed border-black py-1 text-[10px] space-y-0.5">
-                <div className="flex justify-between">
-                  <span>Receipt: {completedSale.receiptNumber}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Date: {completedSale.createdAt}</span>
-                </div>
-                {printerConfig.showCashierName !== false && (
-                  <div className="flex justify-between">
-                    <span>Cashier: {completedSale.cashierName}</span>
-                  </div>
-                )}
-                {printerConfig.showCustomerName !== false && (
-                  <div className="flex justify-between">
-                    <span>Customer: {completedSale.customerName}</span>
-                  </div>
-                )}
-                {printerConfig.showSuperintendentName !== false && systemProfile.superintendentName && (
-                  <div className="flex justify-between">
-                    <span>Superintendent: {systemProfile.superintendentName}</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Items */}
-              <div className="space-y-1 pt-1">
-                {completedSale.items.map((item, i) => (
-                  <div key={i} className="text-[10px]">
-                    <div className="flex justify-between font-bold">
-                      <span>{item.productName} ({item.quantity} {item.selectedUnitName})</span>
-                      <span>{formatCurrency(item.subtotal)}</span>
-                    </div>
-                    {printerConfig.showBatchDetails && (
-                      <div className="text-[9px] text-slate-600">
-                        Batch: {item.batchNumber} | Exp: {item.expiryDate}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              {/* Breakdown */}
-              <div className="border-t border-dashed border-black pt-1 text-[10px] space-y-0.5">
-                <div className="flex justify-between">
-                  <span>Subtotal:</span>
-                  <span>{formatCurrency(completedSale.subtotal)}</span>
-                </div>
-                {completedSale.discountTotal > 0 && (
-                  <div className="flex justify-between text-emerald-700">
-                    <span>Discount:</span>
-                    <span>-{formatCurrency(completedSale.discountTotal)}</span>
-                  </div>
-                )}
-                {printerConfig.showTaxBreakdown !== false && (
-                  <div className="flex justify-between">
-                    <span>VAT ({systemProfile.defaultVatPercent}%):</span>
-                    <span>{formatCurrency(completedSale.taxTotal)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between font-bold text-xs pt-1 border-t border-black">
-                  <span>TOTAL PAID:</span>
-                  <span>{formatCurrency(completedSale.total)}</span>
-                </div>
-                <div className="flex justify-between text-[10px]">
-                  <span>Change:</span>
-                  <span>{formatCurrency(completedSale.changeDue)}</span>
-                </div>
-              </div>
-
-              {/* Barcode & Safety footer */}
-              <div className="text-center pt-2 space-y-1">
-                {printerConfig.showFooterPolicy !== false && printerConfig.footerPolicy && (
-                  <p className="text-[9px] leading-tight">{printerConfig.footerPolicy}</p>
-                )}
-                {printerConfig.showBarcode && (
-                  <div className="h-6 bg-slate-100 flex items-center justify-center font-mono text-[9px] tracking-widest border border-slate-300 mt-1">
-                    *{completedSale.receiptNumber}*
-                  </div>
-                )}
-                {printerConfig.showPoweredBy !== false && (
-                  <p className="text-[8px] text-slate-400 font-bold uppercase tracking-widest pt-1">
-                    {printerConfig.poweredByText || 'Powered by GreenlifeAI Dispensary Engine'}
-                  </p>
-                )}
-              </div>
-            </div>
+            {/* Top-level Print Portal so window.print() never gets clipped by modal overflow/fixed containers */}
+            <PrintPortal>
+              <ThermalReceipt sale={completedSale} isReprint={isReprintMode} />
+            </PrintPortal>
 
             <div className="flex space-x-2 no-print pt-2">
               <button
-                onClick={() => window.print()}
+                type="button"
+                onClick={() => printReceiptElement('printable-receipt', printerConfig.paperSize)}
                 className="flex-1 py-2.5 bg-brand-600 hover:bg-brand-700 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 shadow"
               >
                 <Printer className="w-4 h-4" />
                 <span>Print Receipt</span>
               </button>
               <button
+                type="button"
+                onClick={() => {
+                  downloadReceiptAsPdf(completedSale, printerConfig, systemProfile, formatCurrency, {
+                    isReprint: isReprintMode,
+                    isDemo: operatingMode === 'DEMO'
+                  });
+                  toast.success(`Downloaded Receipt_${completedSale.receiptNumber}.pdf`, 'PDF Downloaded');
+                }}
+                className="px-3.5 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5 shadow"
+                title="Download Receipt as PDF"
+              >
+                <Download className="w-4 h-4" />
+                <span>PDF</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowReceiptModal(false)}
                 className="px-4 py-2.5 bg-slate-100 text-slate-700 rounded-xl text-xs font-semibold"
               >
@@ -1738,6 +1661,21 @@ export const PointOfSalePage: React.FC = () => {
                       </div>
 
                       <div className="flex items-center space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            downloadReceiptAsPdf(sale, printerConfig, systemProfile, formatCurrency, {
+                              isReprint: true,
+                              isDemo: operatingMode === 'DEMO'
+                            });
+                            toast.success(`Downloaded Receipt_${sale.receiptNumber}.pdf`, 'PDF Downloaded');
+                          }}
+                          className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg text-xs font-bold shadow-xs transition flex items-center space-x-1.5"
+                          title="Download Receipt as PDF"
+                        >
+                          <Download className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>Download PDF</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => handleReprintReceipt(sale)}

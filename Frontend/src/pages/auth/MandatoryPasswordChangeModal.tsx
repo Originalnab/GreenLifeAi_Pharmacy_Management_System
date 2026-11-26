@@ -24,7 +24,7 @@ export const MandatoryPasswordChangeModal: React.FC = () => {
   const passwordsMatch = newPassword.length > 0 && newPassword === confirmPassword;
   const isFormValid = hasMinLength && passwordsMatch && currentPassword.trim().length > 0;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage('');
 
@@ -44,11 +44,16 @@ export const MandatoryPasswordChangeModal: React.FC = () => {
     }
 
     setIsSubmitting(true);
-    const result = changeUserPassword(currentUser.id, currentPassword, newPassword);
-    setIsSubmitting(false);
+    try {
+      const result = await changeUserPassword(currentUser.id, currentPassword, newPassword);
+      setIsSubmitting(false);
 
-    if (!result.success) {
-      setErrorMessage(result.error || 'Failed to update password. Please check your credentials.');
+      if (!result.success) {
+        setErrorMessage(result.error || 'Failed to update password. Please check your credentials.');
+      }
+    } catch (err: any) {
+      setIsSubmitting(false);
+      setErrorMessage(err?.message || 'Failed to update password. Please check your credentials.');
     }
   };
 

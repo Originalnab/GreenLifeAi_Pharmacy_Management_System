@@ -25,6 +25,7 @@ export const CataloguePage: React.FC<CataloguePageProps> = ({ activeSubTab, onSe
   const { 
     products, 
     categories, 
+    batches,
     addCategory, 
     updateCategory, 
     deleteCategory,
@@ -599,23 +600,32 @@ export const CataloguePage: React.FC<CataloguePageProps> = ({ activeSubTab, onSe
       cancelText: 'Cancel'
     });
     if (!ok) return;
-    deleteProduct(product.id);
-    toast.success(`"${product.brandName}" removed from the formulary.`, 'Product Deleted');
+    try {
+      await deleteProduct(product.id);
+      toast.success(`"${product.brandName}" removed from the formulary.`, 'Product Deleted');
+    } catch {
+      // Error notification already shown by PharmacyContext
+    }
   };
 
   const handleBulkDeleteProducts = async () => {
     if (selectedProductIds.length === 0) return;
+    const count = selectedProductIds.length;
     const ok = await confirmDialog({
-      title: `Delete ${selectedProductIds.length} Medication${selectedProductIds.length > 1 ? 's' : ''}`,
-      message: `You are about to permanently delete ${selectedProductIds.length} medication formulation${selectedProductIds.length > 1 ? 's' : ''} from the product formulary. All associated inventory batches and stock movement records will also be removed. This cannot be undone.`,
+      title: `Delete ${count} Medication${count > 1 ? 's' : ''}`,
+      message: `You are about to permanently delete ${count} medication formulation${count > 1 ? 's' : ''} from the product formulary. All associated inventory batches and stock movement records will also be removed. This cannot be undone.`,
       variant: 'danger',
-      confirmText: `Delete ${selectedProductIds.length} Product${selectedProductIds.length > 1 ? 's' : ''}`,
+      confirmText: `Delete ${count} Product${count > 1 ? 's' : ''}`,
       cancelText: 'Cancel'
     });
     if (!ok) return;
-    bulkDeleteProducts(selectedProductIds);
-    toast.success(`${selectedProductIds.length} medication formulation${selectedProductIds.length > 1 ? 's' : ''} deleted from the formulary.`, 'Bulk Delete Complete');
-    setSelectedProductIds([]);
+    try {
+      await bulkDeleteProducts(selectedProductIds);
+      toast.success(`${count} medication formulation${count > 1 ? 's' : ''} deleted from the formulary.`, 'Bulk Delete Complete');
+      setSelectedProductIds([]);
+    } catch {
+      // Error notification already shown by PharmacyContext
+    }
   };
 
   const handleSave = (e: React.FormEvent) => {
@@ -1322,20 +1332,41 @@ export const CataloguePage: React.FC<CataloguePageProps> = ({ activeSubTab, onSe
                           </span>
                         </td>
                         <td className="p-3">
-                          <span className="font-bold text-slate-800 dark:text-slate-200 font-mono">
-                            {prod.stockOnHand ?? prod.totalQuantity ?? prod.availableQuantity ?? 0} {prod.baseUnit || 'Tab'}s
-                          </span>
+                          {(() => {
+                            const activeBatches = (batches || []).filter(b => 
+                              (b.productId === prod.id || (b.productName && prod.brandName && b.productName.toLowerCase() === prod.brandName.toLowerCase())) &&
+                              (b.status === 'ACTIVE' || b.status === 'NEAR_EXPIRY')
+                            );
+                            const catBatchStock = activeBatches.reduce((sum, b) => sum + (b.availableQuantity ?? b.quantityOnHand ?? 0), 0);
+                            const catStock = catBatchStock;
+                            return (
+                              <span className="font-bold text-slate-800 dark:text-slate-200 font-mono">
+                                {catStock} {prod.baseUnit || 'Tab'}s
+                              </span>
+                            );
+                          })()}
                         </td>
                         <td className="p-3">
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
-                            prod.status === 'IN_STOCK' 
-                              ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' 
-                              : prod.status === 'LOW_STOCK'
-                              ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
-                              : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
-                          }`}>
-                            {prod.status.replace('_', ' ')}
-                          </span>
+                          {(() => {
+                            const activeBatches = (batches || []).filter(b => 
+                              (b.productId === prod.id || (b.productName && prod.brandName && b.productName.toLowerCase() === prod.brandName.toLowerCase())) &&
+                              (b.status === 'ACTIVE' || b.status === 'NEAR_EXPIRY')
+                            );
+                            const catBatchStock = activeBatches.reduce((sum, b) => sum + (b.availableQuantity ?? b.quantityOnHand ?? 0), 0);
+                            const catStock = catBatchStock;
+                            const catStatus = catStock === 0 ? 'OUT_OF_STOCK' : catStock <= (prod.reorderLevel || 50) ? 'LOW_STOCK' : 'IN_STOCK';
+                            return (
+                              <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                catStatus === 'IN_STOCK' 
+                                  ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' 
+                                  : catStatus === 'LOW_STOCK'
+                                  ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300'
+                                  : 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300'
+                              }`}>
+                                {catStatus.replace('_', ' ')}
+                              </span>
+                            );
+                          })()}
                         </td>
                         <td className="p-3 text-right">
                           <div className="flex items-center justify-end space-x-1">

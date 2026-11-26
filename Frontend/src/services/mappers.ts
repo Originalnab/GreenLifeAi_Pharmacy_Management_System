@@ -48,8 +48,12 @@ export function mapUserFromBackend(bUser: any): User {
 export function mapProductFromBackend(bProd: any, balances: any[] = []): Product {
   // Find on-hand balances for this product
   const prodBalances = balances.filter(b => b.product === bProd.id || b.product_id === bProd.id);
-  const totalOnHand = prodBalances.reduce((acc, b) => acc + Number(b.quantity_on_hand_base || 0), 0);
-  const totalAvail = prodBalances.reduce((acc, b) => acc + Number(b.available_quantity_base || b.quantity_on_hand_base || 0), 0);
+  const totalOnHand = balances.length > 0
+    ? prodBalances.reduce((acc, b) => acc + Number(b.quantity_on_hand_base || 0), 0)
+    : Number(bProd.totalQuantity ?? bProd.total_quantity ?? bProd.quantity_on_hand ?? bProd.stockOnHand ?? 0);
+  const totalAvail = balances.length > 0
+    ? prodBalances.reduce((acc, b) => acc + Number(b.available_quantity_base || b.quantity_on_hand_base || 0), 0)
+    : Number(bProd.availableQuantity ?? bProd.available_quantity ?? totalOnHand);
 
   // Map packaging units
   const packagingTiers: ProductPackagingTier[] = (bProd.packaging_units || []).map((u: any) => ({
@@ -103,7 +107,8 @@ export function mapProductFromBackend(bProd: any, balances: any[] = []): Product
     sellingPrice: Number(bProd.selling_price_base || 0),
     totalQuantity: totalOnHand,
     availableQuantity: totalAvail,
-    status
+    status,
+    isActive: bProd.is_active ?? true
   };
 }
 
@@ -116,9 +121,19 @@ export function mapBatchFromBackend(bBatch: any, balance?: any): Batch {
     : (bBatch.available_quantity_base !== undefined ? Number(bBatch.available_quantity_base) : onHand);
 
   let status: any = bBatch.status || 'ACTIVE';
-  if (onHand <= 0) status = 'DEPLETED';
-  else if (bBatch.expiry_risk?.level === 'EXPIRED') status = 'EXPIRED';
-  else if (bBatch.expiry_risk?.level === 'CRITICAL' || bBatch.expiry_risk?.level === 'WARNING') status = 'NEAR_EXPIRY';
+  if (bBatch.status === 'ARCHIVED') {
+    status = 'ARCHIVED';
+  } else if (bBatch.status === 'PENDING') {
+    status = 'PENDING';
+  } else if (bBatch.status === 'QUARANTINED') {
+    status = 'QUARANTINED';
+  } else if (onHand <= 0) {
+    status = 'DEPLETED';
+  } else if (bBatch.expiry_risk?.level === 'EXPIRED') {
+    status = 'EXPIRED';
+  } else if (bBatch.expiry_risk?.level === 'CRITICAL' || bBatch.expiry_risk?.level === 'WARNING') {
+    status = 'NEAR_EXPIRY';
+  }
 
   return {
     id: String(bBatch.id),
@@ -312,8 +327,10 @@ export function mapPurchaseOrderFromBackend(bPo: any): PurchaseOrder {
     expectedDate: bPo.expected_delivery_date || bPo.created_at || new Date().toISOString().split('T')[0],
     items,
     totalAmount: Number(bPo.total_estimated_cost || bPo.total_amount || calcTotal || 0),
-    status: bPo.status || 'SUBMITTED',
-    approvalStatus: bPo.approval_status || 'PENDING',
+    status: bPo.is_deleted ? 'ARCHIVED' : (bPo.status || 'SUBMITTED'),
+    archivedAt: bPo.deleted_at || undefined,
+    archivedReason: bPo.deleted_reason || undefined,
+    approvalStatus: (bPo.status === 'APPROVED' || bPo.status === 'COMPLETED' || bPo.approval_status === 'APPROVED' || Boolean(bPo.approved_by)) ? 'APPROVED' : 'PENDING',
     approvedBy: bPo.approved_by ? String(bPo.approved_by) : undefined,
     notes: bPo.notes || ''
   };
@@ -339,7 +356,9 @@ export function mapGoodsReceiptToPurchaseOrder(grn: any): PurchaseOrder {
     expectedDate: grn.received_at ? grn.received_at.split('T')[0] : new Date().toISOString().split('T')[0],
     items,
     totalAmount: Number(grn.total_invoice_amount || calcTotal || 0),
-    status: 'COMPLETED',
+    status: grn.is_deleted ? 'ARCHIVED' : 'COMPLETED',
+    archivedAt: grn.deleted_at || undefined,
+    archivedReason: grn.deleted_reason || undefined,
     approvalStatus: 'APPROVED',
     notes: `Stock Delivery Receipt (${grn.grn_number})${grn.supplier_invoice_number ? ` - Waybill: ${grn.supplier_invoice_number}` : ''}`
   };

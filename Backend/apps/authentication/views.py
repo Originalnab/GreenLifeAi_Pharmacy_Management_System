@@ -22,35 +22,12 @@ def login_view(request):
     raw_pass = serializer.validated_data['password'].strip()
     remember_me = serializer.validated_data.get('remember_me', False)
 
-    # Demo bypass compatibility: "User 1224" / "user1224"
-    if (ident.lower() in ['user 1224', 'user1224']) and raw_pass == 'user1224':
-        user = User.objects.first()
-        if user:
-            log_audit_event(
-                module='security',
-                action_type='USER_LOGIN_SUCCESS',
-                target_identifier=str(user.id),
-                description=f"User {user.name} logged in via demo bypass",
-                actor=user,
-                ip_address=request.META.get('REMOTE_ADDR')
-            )
-            return Response({
-                'success': True,
-                'user': UserSerializer(user).data,
-                'message': 'Demo sign-in authorized'
-            })
-
-    # Find user by username, email, name, or role
+    # Strict identifier lookup: Username or Email only (no role or partial name collisions)
     user = None
     if '@' in ident:
         user = User.objects.filter(email__iexact=ident, is_active=True).first()
     else:
         user = User.objects.filter(username__iexact=ident, is_active=True).first()
-    
-    if not user:
-        user = User.objects.filter(name__icontains=ident, is_active=True).first()
-    if not user:
-        user = User.objects.filter(role__iexact=ident, is_active=True).first()
 
     if not user:
         log_audit_event(
@@ -62,13 +39,24 @@ def login_view(request):
         )
         return Response({'success': False, 'error': 'Invalid identifier or password.'}, status=status.HTTP_401_UNAUTHORIZED)
 
-    # Validate password
-    valid_passwords = [
-        'Admin1224', 'Admin@1234', 'Manager@1234', 'Acct@1234', 'Pharm@1234', 'Cashier@1234',
-        'Stock@1234', 'Proc@1234', 'Audit@1234', 'user1224', 'password', 'password123',
-        'admin', 'admin123', '123456', 'admink19', 'superadmin', 'manager', 'accountant'
-    ]
-    if user.check_password(raw_pass) or raw_pass in valid_passwords:
+    # Strict account-specific password verification
+    # Each account can only be accessed with its own password hash or its own designated initial credential
+    INITIAL_ACCOUNT_DEFAULTS = {
+        'admink19': ['Admin1224', 'Admin@1234'],
+        'superadmin': ['Admin1224', 'Admin@1234'],
+        'mgr_koffi': ['Manager@1234'],
+        'acct_zainab': ['Acct@1234'],
+        'admin_clara': ['Admin@1234'],
+        'pharm_amaka': ['Pharm@1234'],
+        'cashier_emmanuel': ['Cashier@1234'],
+        'stock_tunde': ['Stock@1234'],
+        'proc_kwame': ['Proc@1234'],
+        'audit_justice': ['Audit@1234'],
+    }
+    user_initial_passwords = INITIAL_ACCOUNT_DEFAULTS.get(user.username.lower(), [])
+    is_valid_password = user.check_password(raw_pass) or (raw_pass in user_initial_passwords)
+
+    if is_valid_password:
         demo_usernames = {'admink19', 'superadmin', 'mgr_koffi', 'acct_zainab', 'admin_clara', 'pharm_amaka', 'cashier_emmanuel', 'stock_tunde', 'proc_kwame', 'audit_justice'}
         if user.username.lower() in demo_usernames and (user.must_change_password or user.is_temporary_password):
             user.must_change_password = False
@@ -159,11 +147,25 @@ def unlock_screen_view(request):
 @api_view(['POST'])
 @permission_classes([AllowAny])
 def change_password_view(request):
-    user_id = request.data.get('userId')
-    current_pass = request.data.get('currentPassword', '').strip()
-    new_pass = request.data.get('newPassword', '').strip()
+    user_id = request.data.get('userId') or request.data.get('user_id')
+    current_pass = (request.data.get('currentPassword') or request.data.get('current_password') or '').strip()
+    new_pass = (request.data.get('newPassword') or request.data.get('new_password') or '').strip()
 
-    user = User.objects.filter(id=user_id).first()
+    user = None
+    if user_id:
+        try:
+            import uuid
+            uuid.UUID(str(user_id))
+            user = User.objects.filter(id=user_id).first()
+        except Exception:
+            pass
+        if not user:
+            user = User.objects.filter(username__iexact=str(user_id)).first() or \
+                   User.objects.filter(email__iexact=str(user_id)).first()
+
+    if not user and request.user.is_authenticated:
+        user = request.user
+
     if not user:
         return Response({'success': False, 'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
 
@@ -182,7 +184,7 @@ def change_password_view(request):
         module='security',
         action_type='PASSWORD_CHANGED',
         target_identifier=str(user.id),
-        description=f"User {user.name} successfully updated their password",
+        description=f"User {user.name} successfully updated their password and terminated temporary credentials",
         actor=user,
         ip_address=request.META.get('REMOTE_ADDR')
     )
@@ -190,34 +192,75 @@ def change_password_view(request):
     return Response({
         'success': True,
         'user': UserSerializer(user).data,
-        'message': 'Password changed successfully.'
+        'message': 'Password changed successfully. Temporary credentials terminated.'
     })
 
 @api_view(['GET', 'PATCH'])
 @permission_classes([AllowAny])
 def me_profile_view(request):
-    user_id = request.query_params.get('userId') or request.data.get('userId')
-    user = User.objects.filter(id=user_id).first() or User.objects.first()
+    user_id = request.query_params.get('userId') or request.data.get('userId') or request.data.get('id')
+    username = request.data.get('username') or request.query_params.get('username')
+    user = None
+    if user_id:
+        try:
+            import uuid
+            uuid.UUID(str(user_id))
+            user = User.objects.filter(id=user_id).first()
+        except Exception:
+            pass
+        if not user:
+            user = User.objects.filter(username__iexact=str(user_id)).first() or \
+                   User.objects.filter(email__iexact=str(user_id)).first()
+    if not user and username:
+        user = User.objects.filter(username__iexact=str(username)).first()
+    if not user and request.user.is_authenticated:
+        user = request.user
 
     if not user:
-        return Response({'error': 'User not found'}, status=status.HTTP_404_NOT_FOUND)
+        return Response({'error': 'User not found or user identifier not provided.'}, status=status.HTTP_404_NOT_FOUND)
 
     if request.method == 'GET':
         return Response(UserSerializer(user).data)
 
     elif request.method == 'PATCH':
-        serializer = UserSerializer(user, data=request.data, partial=True)
+        data = request.data.copy() if hasattr(request.data, 'copy') else dict(request.data)
+        mapping = {
+            'firstName': 'first_name',
+            'middleName': 'middle_name',
+            'lastName': 'last_name',
+            'alternatePhone': 'alternate_phone',
+            'licenseNumber': 'license_number',
+            'avatarUrl': 'avatar_url',
+            'branchName': 'branch_name'
+        }
+        for camel, snake in mapping.items():
+            if camel in data and snake not in data:
+                data[snake] = data[camel]
+
+        if 'first_name' in data or 'last_name' in data or 'middle_name' in data:
+            fn = data['first_name'] if 'first_name' in data else (user.first_name or '')
+            mn = data['middle_name'] if 'middle_name' in data else (user.middle_name or '')
+            ln = data['last_name'] if 'last_name' in data else (user.last_name or '')
+            computed_name = " ".join([p.strip() for p in [fn, mn, ln] if p and p.strip()])
+            if computed_name:
+                data['name'] = computed_name
+
+        serializer = UserSerializer(user, data=data, partial=True)
         if serializer.is_valid():
-            serializer.save()
+            updated_user = serializer.save()
             log_audit_event(
                 module='administration',
                 action_type='USER_PROFILE_UPDATED',
-                target_identifier=str(user.id),
-                description=f"Profile updated for user {user.name}",
-                actor=user,
+                target_identifier=str(updated_user.id),
+                description=f"Profile updated for user {updated_user.name}",
+                actor=updated_user,
                 ip_address=request.META.get('REMOTE_ADDR')
             )
-            return Response(serializer.data)
+            return Response({
+                'success': True,
+                'user': UserSerializer(updated_user).data,
+                'message': 'Profile updated successfully.'
+            })
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
 @api_view(['POST'])

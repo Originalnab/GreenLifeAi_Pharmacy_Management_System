@@ -5,16 +5,18 @@ import {
   Info, BookOpen, HelpCircle, ShieldCheck,
   Trash2, Calendar, TrendingUp, RefreshCw, Boxes,
   Eye, Edit3, Barcode, Warehouse, MapPin, Layers, Package, Save,
-  Printer, Download
+  Printer, Download, Archive, RotateCcw, AlertOctagon
 } from 'lucide-react';
 import { usePharmacy } from '../../context/PharmacyContext';
-import { PurchaseOrder, Batch, BatchStatus, ProductPackagingTier } from '../../types';
+import { api } from '../../services/api';
+import { PurchaseOrder, Batch, BatchStatus, ProductPackagingTier, Supplier } from '../../types';
 import { FloatingBulkActionBar } from '../../components/common/FloatingBulkActionBar';
 import { WorkflowGuideNotice } from '../../components/common/WorkflowGuideNotice';
 import { FieldGuideNotice } from '../../components/common/FieldGuideNotice';
 import { Pagination } from '../../components/common/Pagination';
 import { usePagination } from '../../hooks/usePagination';
 import { downloadCsv, printOrSavePdf } from '../../utils/exportUtils';
+import { QuickAddSupplierModal } from './components/QuickAddSupplierModal';
 
 interface PurchaseBatchGroup {
   batchNumber: string;
@@ -49,18 +51,30 @@ interface EditableBatchItem {
 
 export const PurchasingPage: React.FC = () => {
   const { 
-    purchaseOrders, suppliers, products, receiveStock, 
-    addPurchaseOrder, updatePurchaseOrder, addProduct, categories, formatCurrency, currentCurrency,
-    batches, updateBatch, deleteBatch, updateBatchGroup, deleteBatchGroup, storageLocations,
-    systemProfile, currentUser, toast, confirmDialog
+    purchaseOrders, suppliers, products, receiveStock, addSupplier,
+    addPurchaseOrder, updatePurchaseOrder, approvePurchaseOrder, deletePurchaseOrder, restorePurchaseOrder,
+    addProduct, categories, formatCurrency, currentCurrency,
+    batches, updateBatch, deleteBatch, updateBatchGroup, deleteBatchGroup, restoreBatch, storageLocations,
+    systemProfile, currentUser, operatingMode, toast, confirmDialog, cleanupDuplicates,
+    refreshLiveData
   } = usePharmacy();
   const activeShopLocation = systemProfile?.branchName || currentUser?.branchName || 'Greenlife Central Branch (Victoria Island)';
-  const [activeTab, setActiveTab] = useState<'orders' | 'batches'>('orders');
+  const [activeTab, setActiveTab] = useState<'orders' | 'batches' | 'vault'>('orders');
   const [showPOModal, setShowPOModal] = useState(false);
   const [showGRNModal, setShowGRNModal] = useState(false);
+  const [modalLineSearch, setModalLineSearch] = useState('');
+  const [showQuickAddSupplier, setShowQuickAddSupplier] = useState(false);
+  const [quickAddTarget, setQuickAddTarget] = useState<'grn' | 'po' | 'editBatch'>('grn');
+  const lastCreatedSupplierCodeRef = useRef<string | null>(null);
   const [purchaseModalMode, setPurchaseModalMode] = useState<'create' | 'view' | 'edit'>('create');
   const [selectedPOForModal, setSelectedPOForModal] = useState<PurchaseOrder | null>(null);
   const [updateMasterSellingPrice, setUpdateMasterSellingPrice] = useState(true);
+
+  // Auto-Save & Blackout Protection State
+  const [lastAutoSavedTime, setLastAutoSavedTime] = useState<string | null>(null);
+  const [isAutoSaving, setIsAutoSaving] = useState(false);
+  const [uncommittedDraft, setUncommittedDraft] = useState<any | null>(null);
+  const autoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Filters & selection
   const [searchTerm, setSearchTerm] = useState('');
@@ -136,9 +150,45 @@ export const PurchasingPage: React.FC = () => {
   const [expectedDate, setExpectedDate] = useState('2026-09-30');
   const [poNotes, setPoNotes] = useState('Standard replenishment order. Requires Certificate of Analysis (CoA) with minimum 18 months remaining shelf-life.');
   const [poLines, setPoLines] = useState<POLineItem[]>([]);
+  const [selectedPOLineIds, setSelectedPOLineIds] = useState<string[]>([]);
+
+  const handleToggleSelectPOLine = (id: string) => {
+    setSelectedPOLineIds(prev =>
+      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleToggleSelectAllPOLines = () => {
+    if (selectedPOLineIds.length === poLines.length) {
+      setSelectedPOLineIds([]);
+    } else {
+      setSelectedPOLineIds(poLines.map(l => l.id));
+    }
+  };
+
+  const handleBulkDeletePOLines = async () => {
+    if (selectedPOLineIds.length === 0) return;
+    const count = selectedPOLineIds.length;
+    if (poLines.length - count < 1) {
+      toast.warning('A purchase order must contain at least one item.', 'Cannot Delete All');
+      return;
+    }
+    const confirmed = await confirmDialog({
+      title: 'Delete Selected Order Items',
+      message: `Are you sure you want to remove ${count} selected item${count > 1 ? 's' : ''} from this purchase order?`,
+      confirmText: `Remove ${count} Item${count > 1 ? 's' : ''}`,
+      variant: 'danger'
+    });
+    if (!confirmed) return;
+
+    setPoLines(prev => prev.filter(l => !selectedPOLineIds.includes(l.id)));
+    setSelectedPOLineIds([]);
+    toast.info(`Removed ${count} item${count > 1 ? 's' : ''} from purchase order.`, 'Items Removed');
+  };
 
   // Open PO modal with prefilled lines if empty
   const handleOpenPOModal = () => {
+    setSelectedPOLineIds([]);
     if (poLines.length === 0 && products.length > 0) {
       const p1 = products[0];
       const p2 = products[1] || products[0];
@@ -176,26 +226,22 @@ export const PurchasingPage: React.FC = () => {
   };
 
   const handleAddPOLine = () => {
-    const prod = products[poLines.length % products.length] || products[0];
-    const packTier = prod?.packagingTiers?.find(t => t.tierType === 'PACK');
-    const mult = packTier?.multiplier || 10;
-    const hasPack = !!packTier;
-    const packCost = packTier?.costPrice || Number(((prod?.unitCost || 18.00) * mult).toFixed(2));
-
+    // Start with a blank unselected row — user must actively choose the product
     setPoLines(prev => [
       ...prev,
       {
         id: `po_line_${Date.now()}_${Math.random()}`,
-        productId: prod?.id || '',
-        orderUnitType: (hasPack ? 'PACK' : 'BASE') as 'PACK' | 'BASE',
-        orderedQty: hasPack ? 5 : 50,
-        unitCost: hasPack ? packCost : (prod?.unitCost || 18.00)
+        productId: '',
+        orderUnitType: 'BASE' as 'PACK' | 'BASE',
+        orderedQty: 1,
+        unitCost: 0
       }
     ]);
   };
 
   const handleRemovePOLine = (id: string) => {
     setPoLines(prev => prev.filter(l => l.id !== id));
+    setSelectedPOLineIds(prev => prev.filter(x => x !== id));
   };
 
   const handleUpdatePOLine = (id: string, field: keyof POLineItem, value: any) => {
@@ -248,6 +294,44 @@ export const PurchasingPage: React.FC = () => {
   const [grnDeliveryNote, setGrnDeliveryNote] = useState('WAYBILL-2026-9814');
   const [grnBayLocation, setGrnBayLocation] = useState(activeShopLocation);
   const [grnItems, setGrnItems] = useState<GRNLineItem[]>([]);
+  const [selectedGRNItemIds, setSelectedGRNItemIds] = useState<string[]>([]);
+
+  const handleToggleSelectGRNItem = (id: string) => {
+    setSelectedGRNItemIds(prev =>
+      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
+    );
+  };
+
+  const handleToggleSelectAllGRNItems = (targetIds?: string[] | unknown) => {
+    const ids = Array.isArray(targetIds) && targetIds.length > 0 ? targetIds : grnItems.map(i => i.id);
+    const allSelected = ids.length > 0 && ids.every(id => selectedGRNItemIds.includes(id));
+    if (allSelected) {
+      setSelectedGRNItemIds(prev => prev.filter(id => !ids.includes(id)));
+    } else {
+      setSelectedGRNItemIds(prev => Array.from(new Set([...prev, ...ids])));
+    }
+  };
+
+  const handleBulkDeleteGRNItems = async () => {
+    if (selectedGRNItemIds.length === 0) return;
+    const count = selectedGRNItemIds.length;
+    if (grnItems.length - count < 1) {
+      toast.warning('An invoice sheet must contain at least one product line.', 'Cannot Delete All');
+      return;
+    }
+    const isApproved = selectedPOForModal && (selectedPOForModal.status === 'COMPLETED' || selectedPOForModal.status === 'APPROVED');
+    const confirmed = await confirmDialog({
+      title: 'Delete Selected Invoice Lines',
+      message: `Are you sure you want to remove ${count} selected product line${count > 1 ? 's' : ''} from this invoice?${isApproved ? ' When saved, stock for these removed lines will be reversed from inventory and POS.' : ''}`,
+      confirmText: `Remove ${count} Line${count > 1 ? 's' : ''}`,
+      variant: 'danger'
+    });
+    if (!confirmed) return;
+
+    setGrnItems(prev => prev.filter(i => !selectedGRNItemIds.includes(i.id)));
+    setSelectedGRNItemIds([]);
+    toast.info(`Removed ${count} product line${count > 1 ? 's' : ''} from invoice.`, 'Lines Removed');
+  };
 
   useEffect(() => {
     if (activeShopLocation) {
@@ -255,16 +339,186 @@ export const PurchasingPage: React.FC = () => {
     }
   }, [activeShopLocation]);
 
+  const DRAFT_STORAGE_KEY = 'greenlife_active_grn_draft';
+  const DRAFT_MAX_AGE_MS = 48 * 60 * 60 * 1000;
+
+  const hasMeaningfulDraftItems = (items: GRNLineItem[] | undefined | null): boolean =>
+    Array.isArray(items) && items.some(it => Boolean(it.productId) || Boolean(it.newBrandName?.trim()));
+
+  const clearActiveDraft = () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    try {
+      localStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {}
+    setUncommittedDraft(null);
+    setLastAutoSavedTime(null);
+  };
+
+  const handleCloseGRNModal = (discardDraft = true) => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    if (discardDraft && purchaseModalMode !== 'view') {
+      clearActiveDraft();
+    }
+    setShowGRNModal(false);
+  };
+
+  // Check for recovered draft from prior unexpected session/power interruption
+  useEffect(() => {
+    try {
+      const savedDraft = localStorage.getItem(DRAFT_STORAGE_KEY);
+      if (!savedDraft) return;
+      const parsed = JSON.parse(savedDraft);
+      const savedTime = parsed?.savedAt ? new Date(parsed.savedAt).getTime() : 0;
+      const isFresh = savedTime > 0 && (Date.now() - savedTime) < DRAFT_MAX_AGE_MS;
+      const matchesMode = !parsed?.operatingMode || parsed.operatingMode === operatingMode;
+      const validEditTarget =
+        parsed?.mode !== 'edit' ||
+        !parsed?.poId ||
+        purchaseOrders.some(po => (po.id === parsed.poId || po.poNumber === parsed.poId) && po.status !== 'ARCHIVED');
+
+      if (parsed && isFresh && matchesMode && validEditTarget && hasMeaningfulDraftItems(parsed.items)) {
+        setUncommittedDraft(parsed);
+      } else {
+        localStorage.removeItem(DRAFT_STORAGE_KEY);
+      }
+    } catch {
+      try { localStorage.removeItem(DRAFT_STORAGE_KEY); } catch {}
+    }
+  }, [operatingMode]);
+
+  // Debounced Auto-Save Draft Engine (only saves when real products have been entered)
+  useEffect(() => {
+    if (!showGRNModal || purchaseModalMode === 'view' || !hasMeaningfulDraftItems(grnItems)) {
+      return;
+    }
+
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+    }
+
+    autoSaveTimerRef.current = setTimeout(async () => {
+      setIsAutoSaving(true);
+      const draftPayload = {
+        savedAt: new Date().toISOString(),
+        operatingMode,
+        mode: purchaseModalMode,
+        poId: selectedPOForModal?.id,
+        supplierId: grnSupplierId,
+        grnNumber,
+        batchNumber: grnBatchNumber,
+        deliveryNote: grnDeliveryNote,
+        bayLocation: grnBayLocation,
+        items: grnItems,
+      };
+
+      try {
+        localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(draftPayload));
+        const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+        setLastAutoSavedTime(timeStr);
+      } catch (err) {
+        console.warn('Auto-save local storage notice:', err);
+      } finally {
+        setIsAutoSaving(false);
+      }
+    }, 1500);
+
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+      }
+    };
+  }, [grnItems, grnSupplierId, grnNumber, grnBatchNumber, grnDeliveryNote, grnBayLocation, showGRNModal, purchaseModalMode, operatingMode, selectedPOForModal]);
+
+  const handleResumeDraft = () => {
+    if (!uncommittedDraft) return;
+    if (uncommittedDraft.poId) {
+      const matchedPO = purchaseOrders.find(po => po.id === uncommittedDraft.poId || po.poNumber === uncommittedDraft.poId);
+      if (matchedPO) {
+        setSelectedPOForModal(matchedPO);
+      }
+    }
+    setGrnSupplierId(uncommittedDraft.supplierId || suppliers[0]?.id || '');
+    setGrnNumber(uncommittedDraft.grnNumber || `RCV-2026-${Math.floor(1000 + Math.random() * 9000)}`);
+    setGrnBatchNumber(uncommittedDraft.batchNumber || `BAT-2026-${Math.floor(100 + Math.random() * 900)}`);
+    setGrnDeliveryNote(uncommittedDraft.deliveryNote || 'WAYBILL-2026-9814');
+    setGrnBayLocation(uncommittedDraft.bayLocation || activeShopLocation);
+    setGrnItems(uncommittedDraft.items || []);
+    setPurchaseModalMode(uncommittedDraft.mode || 'create');
+    setShowGRNModal(true);
+    setUncommittedDraft(null);
+    toast.success(`Restored draft invoice with ${uncommittedDraft.items.length} line items.`, 'Draft Restored');
+  };
+
+  const handleDiscardDraft = () => {
+    clearActiveDraft();
+    toast.info('Draft invoice discarded.', 'Draft Cleared');
+  };
+
+  const handleCleanupDuplicates = async () => {
+    const confirmed = await confirmDialog({
+      title: 'Scan & Clean Duplicate Invoices and Stock',
+      message: 'This will automatically detect and purge duplicate intake vouchers (such as RCV-0E1DAF and empty ghost GRNs), remove duplicate batches, merge duplicate medication formulations (e.g. ABYPAR-D vs ABYPARA-D), and restore all inventory stock counts to 100% authentic values. Proceed?',
+      confirmText: 'Run De-duplication & Stock Restoration',
+      variant: 'warning'
+    });
+
+    if (!confirmed) return;
+
+    try {
+      toast.info('Running intelligent inventory and voucher de-duplication...', 'Auditing Stock');
+      const res = await cleanupDuplicates();
+      toast.success(res.message || 'Duplicate vouchers removed and product stocks restored!', 'Restoration Complete');
+      clearActiveDraft();
+    } catch (err: any) {
+      toast.error(`Cleanup notice: ${err.message}`, 'Clean-up Failed');
+    }
+  };
+
   const handleMasterBatchChange = (newBatch: string) => {
     setGrnBatchNumber(newBatch);
     setGrnItems(prev => prev.map(i => ({ ...i, batchNumber: newBatch })));
   };
+
+  const handleSupplierCreated = (newSup: Supplier) => {
+    lastCreatedSupplierCodeRef.current = newSup.code;
+    if (quickAddTarget === 'grn') {
+      setGrnSupplierId(newSup.id);
+    } else if (quickAddTarget === 'po') {
+      setSupplierId(newSup.id);
+    } else if (quickAddTarget === 'editBatch') {
+      setEditSupplierId(newSup.id);
+    }
+    setShowQuickAddSupplier(false);
+  };
+
+  // Reconcile optimistic ID with canonical backend UUID if updated asynchronously
+  useEffect(() => {
+    if (lastCreatedSupplierCodeRef.current) {
+      const found = suppliers.find(s => s.code === lastCreatedSupplierCodeRef.current);
+      if (found) {
+        if (quickAddTarget === 'grn' && grnSupplierId !== found.id) {
+          setGrnSupplierId(found.id);
+        } else if (quickAddTarget === 'po' && supplierId !== found.id) {
+          setSupplierId(found.id);
+        } else if (quickAddTarget === 'editBatch' && editSupplierId !== found.id) {
+          setEditSupplierId(found.id);
+        }
+      }
+    }
+  }, [suppliers, quickAddTarget, grnSupplierId, supplierId, editSupplierId]);
 
   // Group batches into Batches of Purchase (by batchNumber)
   const purchaseBatchGroups = useMemo(() => {
     const map = new Map<string, PurchaseBatchGroup>();
 
     batches.forEach(b => {
+      if (b.status === 'ARCHIVED') return;
       const key = b.batchNumber || b.id;
       if (!map.has(key)) {
         map.set(key, {
@@ -493,6 +747,7 @@ export const PurchasingPage: React.FC = () => {
   const handleOpenGRNModal = () => {
     setPurchaseModalMode('create');
     setSelectedPOForModal(null);
+    setSelectedGRNItemIds([]);
     setGrnNumber(`RCV-2026-${Math.floor(1000 + Math.random() * 9000)}`);
     const unifiedBatch = generateAutoGRNBatch('BAT');
     setGrnBatchNumber(unifiedBatch);
@@ -504,55 +759,27 @@ export const PurchasingPage: React.FC = () => {
     const exp = new Date(today.getFullYear() + 2, today.getMonth() + 4, 28).toISOString().slice(0, 10);
 
     if (grnItems.length === 0) {
-      if (products.length > 0) {
-        const p1 = products[0];
-        const p2 = products[1] || products[0];
-
-        setGrnItems([
-          {
-            id: 'grn_item_1',
-            productId: p1.id,
-            unitType: p1.baseUnit || 'Box',
-            batchNumber: unifiedBatch,
-            mfgDate: mfg,
-            expDate: exp,
-            qty: 100,
-            unitCost: p1.unitCost || 18.00,
-            sellingPrice: p1.sellingPrice || 30.00
-          },
-          ...(products.length > 1 ? [{
-            id: 'grn_item_2',
-            productId: p2.id,
-            unitType: p2.baseUnit || 'Box',
-            batchNumber: unifiedBatch,
-            mfgDate: mfg,
-            expDate: exp,
-            qty: 50,
-            unitCost: p2.unitCost || 25.00,
-            sellingPrice: p2.sellingPrice || 40.00
-          }] : [])
-        ]);
-      } else {
-        setGrnItems([{
-          id: 'grn_item_1',
-          productId: '',
-          isNewProduct: true,
-          newBrandName: '',
-          newBaseUnit: 'Tablet',
-          unitType: 'Tablet',
-          batchNumber: unifiedBatch,
-          mfgDate: mfg,
-          expDate: exp,
-          qty: 10,
-          unitCost: 15.00,
-          sellingPrice: 25.00
-        }]);
-      }
+      // Always open with one clean blank row — never pre-fill products
+      setGrnItems([{
+        id: 'grn_item_1',
+        productId: '',
+        isNewProduct: false,
+        newBrandName: '',
+        newBaseUnit: 'Tablet',
+        unitType: 'Tablet',
+        batchNumber: unifiedBatch,
+        mfgDate: mfg,
+        expDate: exp,
+        qty: 1,
+        unitCost: 0,
+        sellingPrice: 0
+      }]);
     }
     setShowGRNModal(true);
   };
 
   const loadPOIntoModal = (po: PurchaseOrder) => {
+    setSelectedGRNItemIds([]);
     setGrnSupplierId(po.supplierId || suppliers[0]?.id || '');
     setGrnNumber(po.poNumber);
 
@@ -574,7 +801,11 @@ export const PurchasingPage: React.FC = () => {
     }
 
     const converted: GRNLineItem[] = (po.items || []).map((it, idx) => {
-      const prod = products.find(p => p.id === it.productId || p.brandName.toLowerCase() === it.productName.toLowerCase());
+      // Match by ID first, then by case-insensitive brand name — prevents isNewProduct: true for existing items
+      const prod = products.find(p =>
+        p.id === it.productId ||
+        (it.productName && p.brandName.toLowerCase() === it.productName.toLowerCase())
+      );
       const batch = batches.find(b => (b.productId === it.productId || b.productName === it.productName) && b.grnNumber === po.poNumber);
       const uCost = it.unitCost || batch?.unitCost || prod?.unitCost || 0;
       const sPrice = batch?.sellingPrice || prod?.sellingPrice || Number((uCost * 1.35).toFixed(2));
@@ -583,9 +814,10 @@ export const PurchasingPage: React.FC = () => {
 
       return {
         id: `po_item_${idx + 1}_${Date.now()}`,
-        productId: prod?.id || it.productId || `prod_${idx}`,
-        isNewProduct: !prod,
-        newBrandName: it.productName,
+        // Always use the found product's ID when available to prevent duplication
+        productId: prod?.id || it.productId || '',
+        isNewProduct: !prod && !it.productId,
+        newBrandName: !prod ? it.productName : '',
         newBaseUnit: unit,
         unitType: unit,
         batchNumber: batch?.batchNumber || masterLot,
@@ -627,33 +859,67 @@ export const PurchasingPage: React.FC = () => {
   };
 
   const handleAddGRNItem = () => {
+    handleAddMultipleGRNItems(1);
+  };
+
+  const handleAddMultipleGRNItems = (count: number) => {
     const today = new Date();
     const mfg = new Date(today.getFullYear(), today.getMonth() - 1, 1).toISOString().slice(0, 10);
     const exp = new Date(today.getFullYear() + 2, today.getMonth() + 3, 28).toISOString().slice(0, 10);
-    const prod = products[grnItems.length % products.length] || products[0];
     const targetBatch = grnBatchNumber || (grnItems[0]?.batchNumber) || generateAutoGRNBatch('BAT');
 
-    setGrnItems(prev => [
-      ...prev,
-      {
-        id: `grn_item_${Date.now()}_${Math.random()}`,
-        productId: prod?.id || '',
-        isNewProduct: !prod,
+    const maxAllowed = 500;
+    const currentLen = grnItems.length;
+    const toAdd = Math.min(count, maxAllowed - currentLen);
+    if (toAdd <= 0) {
+      toast.warning('Maximum invoice batch capacity reached (500 items).', 'Limit Reached');
+      return;
+    }
+
+    const newRows: GRNLineItem[] = [];
+    for (let idx = 0; idx < toAdd; idx++) {
+      // Always start with blank / unselected row — user must actively choose the product
+      newRows.push({
+        id: `grn_item_${Date.now()}_${idx}_${Math.random().toString(36).substr(2, 4)}`,
+        productId: '',
+        isNewProduct: false,
         newBrandName: '',
-        newBaseUnit: prod?.baseUnit || 'Tablet',
-        unitType: prod?.baseUnit || 'Box',
+        newBaseUnit: 'Tablet',
+        unitType: 'Tablet',
         batchNumber: targetBatch,
         mfgDate: mfg,
         expDate: exp,
-        qty: 50,
-        unitCost: prod?.unitCost || 18.00,
-        sellingPrice: prod?.sellingPrice || 30.00
-      }
-    ]);
+        qty: 1,
+        unitCost: 0,
+        sellingPrice: 0
+      });
+    }
+
+    setGrnItems(prev => [...prev, ...newRows]);
+    toast.info(`Added ${toAdd} line item${toAdd > 1 ? 's' : ''}. Total: ${currentLen + toAdd}/500 lines.`, 'Lines Added');
+  };
+
+  const handleDeletePO = async (po: PurchaseOrder) => {
+    const isCompleted = po.status === 'COMPLETED' || po.status === 'APPROVED' || po.status === 'PARTIALLY_RECEIVED';
+    const message = isCompleted
+      ? `Are you sure you want to delete invoice ${po.poNumber}? All received batches under this invoice will be removed from active stock and POS, and moved to the Deleted Vault where you can restore them anytime.`
+      : `Are you sure you want to delete draft purchase order ${po.poNumber}? No stock has been received yet so inventory will not be affected.`;
+
+    const confirmed = await confirmDialog({
+      title: `Delete Invoice ${po.poNumber}`,
+      message,
+      confirmText: 'Yes, Delete Invoice',
+      variant: 'danger',
+    });
+
+    if (confirmed) {
+      await deletePurchaseOrder(po.id);
+    }
   };
 
   const handleRemoveGRNItem = (id: string) => {
     setGrnItems(prev => prev.filter(i => i.id !== id));
+    setSelectedGRNItemIds(prev => prev.filter(x => x !== id));
   };
 
   const handleUpdateGRNItem = (id: string, field: keyof GRNLineItem, value: any) => {
@@ -673,6 +939,17 @@ export const PurchasingPage: React.FC = () => {
             sellingPrice: 25.00
           };
         }
+        // Empty string = placeholder / unselected state — keep row in "select" mode without crashing
+        if (!value) {
+          return {
+            ...i,
+            productId: '',
+            isNewProduct: false,
+            newBrandName: '',
+            unitCost: i.unitCost,
+            sellingPrice: i.sellingPrice
+          };
+        }
         const prod = products.find(p => p.id === value);
         return {
           ...i,
@@ -681,7 +958,7 @@ export const PurchasingPage: React.FC = () => {
           newBrandName: undefined,
           newBaseUnit: prod?.baseUnit || 'Tablet',
           unitType: prod?.baseUnit || 'Box',
-          qty: i.qty || 50,
+          qty: i.qty || 1,
           unitCost: prod ? prod.unitCost : i.unitCost,
           sellingPrice: prod ? prod.sellingPrice : i.sellingPrice
         };
@@ -702,7 +979,11 @@ export const PurchasingPage: React.FC = () => {
     }));
   };
 
+  const archivedPOs = purchaseOrders.filter(po => po.status === 'ARCHIVED');
+  const archivedBatches = batches.filter(b => b.status === 'ARCHIVED');
+
   const filteredPOs = purchaseOrders.filter(po => {
+    if (po.status === 'ARCHIVED') return false;
     const matchesSearch = 
       po.poNumber.toLowerCase().includes(searchTerm.toLowerCase()) ||
       po.supplierName.toLowerCase().includes(searchTerm.toLowerCase());
@@ -943,8 +1224,13 @@ export const PurchasingPage: React.FC = () => {
     });
   };
 
-  const handleBulkApprove = () => {
-    toast.success(`Authorized approval for ${selectedPOIds.length} purchase orders.`, 'POs Approved');
+  const handleBulkApprove = async () => {
+    if (selectedPOIds.length === 0) return;
+    const count = selectedPOIds.length;
+    for (const poId of selectedPOIds) {
+      await approvePurchaseOrder(poId);
+    }
+    toast.success(`Authorized approval and received stock for ${count} purchase order(s)! Batches posted to inventory & POS for sale.`, 'POs Approved & Received');
     setSelectedPOIds([]);
   };
 
@@ -1046,31 +1332,49 @@ export const PurchasingPage: React.FC = () => {
               tierType: 'PIECE'
             }
           ];
-          const newProd = addProduct({
-            brandName,
-            genericName: brandName,
-            sku: `MED-${Date.now().toString().slice(-6)}-${idx + 1}`,
-            barcode: `890${Date.now().toString().slice(-8)}${idx}`,
-            categoryId: categories[0]?.id || 'cat_01',
-            categoryName: categories[0]?.name || 'General Medicines',
-            dosageForm: baseUnit,
-            strength: 'Standard',
-            packSize: '1',
-            manufacturer: selSup?.name || 'Standard Pharma',
-            baseUnit,
-            unitCost: item.unitCost,
-            sellingPrice: item.sellingPrice,
-            packagingTiers: tiers,
-            totalQuantity: 0,
-            availableQuantity: 0,
-            reorderLevel: 50,
-            maxStockLevel: 500,
-            isPrescriptionRequired: false,
-            requiresColdChain: false,
-            status: 'IN_STOCK'
-          });
-          finalProductId = newProd.id;
-          finalProductName = newProd.brandName;
+          // Universal Multi-Vector DEDUP: check if product exists by ID, exact name, normalized name or barcode
+          const normInput = brandName.toLowerCase().replace(/[^a-z0-9]/g, '');
+          const existingMatch = products.find(p => 
+            p.id === item.productId ||
+            (p.brandName && p.brandName.trim().toLowerCase() === brandName.toLowerCase()) ||
+            (p.brandName && p.brandName.toLowerCase().replace(/[^a-z0-9]/g, '') === normInput) ||
+            (p.genericName && p.genericName.toLowerCase().replace(/[^a-z0-9]/g, '') === normInput)
+          );
+          if (existingMatch) {
+            // Reuse existing product — no duplicate created
+            finalProductId = existingMatch.id;
+            finalProductName = existingMatch.brandName;
+          } else if (operatingMode === 'PRODUCTION') {
+            // Let the backend GRNProcessingEngine create it once atomically — avoid dual-write duplicate
+            finalProductId = '';
+            finalProductName = brandName;
+          } else {
+            const resolvedProd = addProduct({
+              brandName,
+              genericName: brandName,
+              sku: `MED-${Date.now().toString().slice(-6)}-${idx + 1}`,
+              barcode: `890${Date.now().toString().slice(-8)}${idx}`,
+              categoryId: categories[0]?.id || 'cat_01',
+              categoryName: categories[0]?.name || 'General Medicines',
+              dosageForm: baseUnit,
+              strength: 'Standard',
+              packSize: '1',
+              manufacturer: selSup?.name || 'Standard Pharma',
+              baseUnit,
+              unitCost: item.unitCost,
+              sellingPrice: item.sellingPrice,
+              packagingTiers: tiers,
+              totalQuantity: 0,
+              availableQuantity: 0,
+              reorderLevel: 50,
+              maxStockLevel: 500,
+              isPrescriptionRequired: false,
+              requiresColdChain: false,
+              status: 'IN_STOCK'
+            });
+            finalProductId = resolvedProd.id;
+            finalProductName = resolvedProd.brandName;
+          }
           packagingTiers = tiers;
         } else {
           const prod = products.find(p => p.id === item.productId);
@@ -1134,8 +1438,57 @@ export const PurchasingPage: React.FC = () => {
           notes: `Waybill: ${grnDeliveryNote} (Batch: ${grnBatchNumber})`,
           updateMasterSellingPrice
         });
+
+        // ── DELTA STOCK INTAKE FOR NEW LINES ON APPROVED INVOICES ──
+        const isAlreadyApproved =
+          selectedPOForModal.status === 'APPROVED' ||
+          selectedPOForModal.status === 'COMPLETED' ||
+          selectedPOForModal.approvalStatus === 'APPROVED';
+
+        if (isAlreadyApproved && operatingMode !== 'PRODUCTION') {
+          // DEMO mode: find product IDs already received under this PO / GRN and receive delta
+          const existingBatchProductIds = new Set(
+            batches
+              .filter(b => b.grnNumber === selectedPOForModal.poNumber || b.grnNumber === selectedPOForModal.id)
+              .map(b => b.productId)
+          );
+
+          const newDeltaItems = resolvedItems.filter(it =>
+            it.productId && !existingBatchProductIds.has(it.productId)
+          );
+
+          if (newDeltaItems.length > 0) {
+            receiveStock(
+              selectedPOForModal.poNumber,
+              newDeltaItems.map(it => ({
+                productId: it.productId,
+                productName: it.productName,
+                batchNumber: it.batchNumber || grnBatchNumber,
+                mfgDate: new Date().toISOString().slice(0, 10),
+                expDate: it.expiryDate || new Date(Date.now() + 730 * 86400000).toISOString().slice(0, 10),
+                qty: it.receivedQty || it.orderedQty,
+                unitCost: it.unitCost,
+                sellingPrice: it.sellingPrice || 0,
+                packagingTiers: it.packagingTiers,
+                updateMasterSellingPrice: true
+              })),
+              {
+                supplierId: grnSupplierId,
+                supplierName: selSup?.name || selectedPOForModal.supplierName,
+                storageLocation: grnBayLocation,
+                deliveryNote: `Added line intake on approved PO ${selectedPOForModal.poNumber}`
+              }
+            );
+            toast.success(
+              `${newDeltaItems.length} new product line${newDeltaItems.length > 1 ? 's' : ''} added directly to active stock & POS.`,
+              'Delta Stock Received'
+            );
+          }
+        }
+
         toast.success(`Purchase record ${selectedPOForModal.poNumber} successfully updated!`, 'Purchase Updated');
       }
+      clearActiveDraft();
       setShowGRNModal(false);
       return;
     }
@@ -1195,32 +1548,49 @@ export const PurchasingPage: React.FC = () => {
           }
         ];
 
-        const newProd = addProduct({
-          brandName,
-          genericName,
-          sku: `MED-${Date.now().toString().slice(-6)}-${idx + 1}`,
-          barcode: `890${Date.now().toString().slice(-8)}${idx}`,
-          categoryId: categories[0]?.id || 'cat_01',
-          categoryName: categories[0]?.name || 'General Medicines',
-          dosageForm,
-          strength: 'Standard',
-          packSize: '1',
-          manufacturer: selSup?.name || 'Standard Pharma',
-          baseUnit,
-          unitCost: item.unitCost,
-          sellingPrice: item.sellingPrice,
-          packagingTiers: tiers,
-          totalQuantity: 0,
-          availableQuantity: 0,
-          reorderLevel: 50,
-          maxStockLevel: 500,
-          isPrescriptionRequired: false,
-          requiresColdChain: false,
-          status: 'IN_STOCK'
-        });
-
-        finalProductId = newProd.id;
-        finalProductName = newProd.brandName;
+        // Universal Multi-Vector DEDUP: check if product exists by ID, exact name, normalized name or barcode
+        const normInput = brandName.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const existingMatch = products.find(p => 
+          p.id === item.productId ||
+          (p.brandName && p.brandName.trim().toLowerCase() === brandName.toLowerCase()) ||
+          (p.brandName && p.brandName.toLowerCase().replace(/[^a-z0-9]/g, '') === normInput) ||
+          (p.genericName && p.genericName.toLowerCase().replace(/[^a-z0-9]/g, '') === normInput)
+        );
+        if (existingMatch) {
+          // Reuse existing — do NOT create a duplicate
+          finalProductId = existingMatch.id;
+          finalProductName = existingMatch.brandName;
+        } else if (operatingMode === 'PRODUCTION') {
+          // Let backend GRNProcessingEngine create product once atomically — avoid dual-write duplicate
+          finalProductId = '';
+          finalProductName = brandName;
+        } else {
+          const resolvedProd = addProduct({
+            brandName,
+            genericName,
+            sku: `MED-${Date.now().toString().slice(-6)}-${idx + 1}`,
+            barcode: `890${Date.now().toString().slice(-8)}${idx}`,
+            categoryId: categories[0]?.id || 'cat_01',
+            categoryName: categories[0]?.name || 'General Medicines',
+            dosageForm,
+            strength: 'Standard',
+            packSize: '1',
+            manufacturer: selSup?.name || 'Standard Pharma',
+            baseUnit,
+            unitCost: item.unitCost,
+            sellingPrice: item.sellingPrice,
+            packagingTiers: tiers,
+            totalQuantity: 0,
+            availableQuantity: 0,
+            reorderLevel: 50,
+            maxStockLevel: 500,
+            isPrescriptionRequired: false,
+            requiresColdChain: false,
+            status: 'IN_STOCK'
+          });
+          finalProductId = resolvedProd.id;
+          finalProductName = resolvedProd.brandName;
+        }
         packagingTiers = tiers;
       } else {
         const prod = products.find(p => p.id === item.productId);
@@ -1280,6 +1650,7 @@ export const PurchasingPage: React.FC = () => {
     });
 
     toast.success(`Stock intake ${grnNumber} committed for ${grnItems.length} products! Physical batches and inventory balances updated.`, 'Stock Delivery Recorded');
+    clearActiveDraft();
     setShowGRNModal(false);
   };
 
@@ -1330,7 +1701,32 @@ export const PurchasingPage: React.FC = () => {
                 {purchaseBatchGroups.length}
               </span>
             </button>
+            <button
+              id="tab-archived-vault"
+              onClick={() => setActiveTab('vault')}
+              className={`px-3 py-1.5 rounded-lg transition whitespace-nowrap flex items-center space-x-1.5 ${
+                activeTab === 'vault'
+                  ? 'bg-white dark:bg-slate-900 text-rose-700 dark:text-rose-300 shadow-sm font-bold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+              }`}
+            >
+              <Archive className="w-3.5 h-3.5 text-rose-500" />
+              <span>Deleted / Archive Vault</span>
+              <span className="ml-1 px-1.5 py-0.2 bg-rose-100 dark:bg-rose-950 text-rose-700 dark:text-rose-300 rounded-full text-[10px] font-bold">
+                {archivedPOs.length + archivedBatches.length}
+              </span>
+            </button>
           </div>
+
+          <button
+            onClick={handleCleanupDuplicates}
+            className="px-3 py-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 rounded-xl text-xs font-semibold flex items-center space-x-1.5 transition border border-slate-300 dark:border-slate-700 shadow-2xs"
+            title="Scan, clean duplicate intake vouchers (e.g. RCV-0E1DAF), merge duplicate drug formulations, and restore 100% stock accuracy"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-500" />
+            <span className="hidden md:inline">Clean Duplicates & Restore</span>
+            <span className="md:hidden">Restore</span>
+          </button>
 
           <button
             onClick={handleOpenGRNModal}
@@ -1348,6 +1744,45 @@ export const PurchasingPage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {/* Blackout / Crash Recovery Banner */}
+      {uncommittedDraft && !showGRNModal && (
+        <div className="bg-amber-50 dark:bg-amber-950/70 border-2 border-amber-400 dark:border-amber-600 p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg animate-in fade-in">
+          <div className="flex items-start sm:items-center space-x-3">
+            <div className="p-2.5 bg-amber-100 dark:bg-amber-900/60 text-amber-700 dark:text-amber-300 rounded-xl flex-shrink-0">
+              <RotateCcw className="w-5 h-5" />
+            </div>
+            <div>
+              <h4 className="font-bold text-xs text-amber-900 dark:text-amber-200 flex items-center space-x-2">
+                <span>Unsaved Purchase Invoice Draft Recovered</span>
+                <span className="text-[10px] bg-amber-200 dark:bg-amber-800 text-amber-900 dark:text-amber-100 px-2 py-0.5 rounded-full font-extrabold">
+                  {uncommittedDraft.items?.length || 0} Lines Intact
+                </span>
+              </h4>
+              <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90 mt-0.5">
+                Saved at {new Date(uncommittedDraft.savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} ({uncommittedDraft.grnNumber || 'Intake'}). You can safely resume this invoice with zero lost items.
+              </p>
+            </div>
+          </div>
+          <div className="flex items-center space-x-2 self-end sm:self-auto flex-shrink-0">
+            <button
+              type="button"
+              onClick={handleDiscardDraft}
+              className="px-3.5 py-2 border border-amber-300 dark:border-amber-700 text-amber-800 dark:text-amber-300 hover:bg-amber-100/60 dark:hover:bg-amber-900/40 rounded-xl text-xs font-semibold transition"
+            >
+              Discard Draft
+            </button>
+            <button
+              type="button"
+              onClick={handleResumeDraft}
+              className="px-4 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-md transition flex items-center space-x-1.5"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Resume Draft Invoice</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* TAB 1: PURCHASE ORDERS */}
       {activeTab === 'orders' && (
@@ -1562,7 +1997,7 @@ export const PurchasingPage: React.FC = () => {
                             {formatCurrency(po.totalAmount)}
                           </td>
                           <td className="p-3">
-                            {po.approvalStatus === 'APPROVED' ? (
+                            {po.approvalStatus === 'APPROVED' || po.status === 'APPROVED' || po.status === 'COMPLETED' ? (
                               <span className="inline-flex items-center text-emerald-600 text-[11px] font-semibold">
                                 <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
                                 Authorized
@@ -1577,17 +2012,31 @@ export const PurchasingPage: React.FC = () => {
                           <td className="p-3">
                             <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                               po.status === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300' :
-                              po.status === 'SUBMITTED' ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300' :
                               po.status === 'APPROVED' ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300' :
+                              po.status === 'SUBMITTED' ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300' :
                               po.status === 'PARTIALLY_RECEIVED' ? 'bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300' :
                               po.status === 'CANCELLED' ? 'bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300' :
                               'bg-slate-100 text-slate-800 dark:bg-slate-800 dark:text-slate-300'
                             }`}>
-                              {po.status}
+                              {po.status === 'COMPLETED' ? 'Received ✓' :
+                               po.status === 'APPROVED' ? 'Approved' :
+                               po.status === 'SUBMITTED' ? 'Awaiting Approval' :
+                               po.status === 'PARTIALLY_RECEIVED' ? 'Partially Received' :
+                               po.status === 'CANCELLED' ? 'Cancelled' : 'Draft'}
                             </span>
                           </td>
                           <td className="p-3 text-right">
                             <div className="flex items-center justify-end space-x-1.5">
+                              {po.status !== 'COMPLETED' && po.status !== 'APPROVED' && po.approvalStatus !== 'APPROVED' && (
+                                <button
+                                  type="button"
+                                  onClick={() => approvePurchaseOrder(po.id)}
+                                  className="p-1.5 rounded-lg text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50 dark:hover:bg-emerald-950/50 transition-colors"
+                                  title="Approve PO & Post Stock to Inventory / POS"
+                                >
+                                  <CheckCircle2 className="w-4 h-4" />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() => handleViewPurchase(po)}
@@ -1611,6 +2060,14 @@ export const PurchasingPage: React.FC = () => {
                                 title="Print or Download PO Voucher (PDF)"
                               >
                                 <Printer className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePO(po)}
+                                className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-slate-800 transition-colors"
+                                title="Delete Invoice / Purchase Record"
+                              >
+                                <Trash2 className="w-4 h-4" />
                               </button>
                             </div>
                           </td>
@@ -1970,6 +2427,157 @@ export const PurchasingPage: React.FC = () => {
         </div>
       )}
 
+      {/* TAB 3: DELETED & ARCHIVED VAULT (RECYCLE BIN) */}
+      {activeTab === 'vault' && (
+        <div className="space-y-4">
+          <div className="p-4 bg-rose-50/70 dark:bg-rose-950/30 rounded-xl border border-rose-200 dark:border-rose-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center space-x-3">
+              <Archive className="w-6 h-6 text-rose-600 flex-shrink-0" />
+              <div>
+                <h3 className="font-bold text-sm text-slate-900 dark:text-white flex items-center space-x-2">
+                  <span>Deleted & Archived Invoices & Batches Vault</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-200 dark:bg-rose-900 text-rose-800 dark:text-rose-200">
+                    Recycle Vault
+                  </span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  All deleted invoices and batches are preserved here and removed from active POS inventory. Click "Restore" to reinstate any record back into active stock.
+                </p>
+              </div>
+            </div>
+            <div className="text-right flex items-center space-x-2">
+              <span className="text-xs font-bold text-rose-700 dark:text-rose-300 bg-white dark:bg-slate-900 px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-800 shadow-2xs">
+                {archivedPOs.length} Invoices • {archivedBatches.length} Batches Archived
+              </span>
+            </div>
+          </div>
+
+          {/* Archived Invoices Table */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <span className="font-bold text-xs text-slate-800 dark:text-slate-200 flex items-center space-x-1.5">
+                <Truck className="w-4 h-4 text-rose-600" />
+                <span>Archived / Deleted Invoices ({archivedPOs.length})</span>
+              </span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead className="bg-slate-50 dark:bg-slate-800/40 border-b border-slate-200 dark:border-slate-800 text-[10px] font-bold text-slate-500 uppercase">
+                  <tr>
+                    <th className="p-3">Invoice / PO #</th>
+                    <th className="p-3">Supplier</th>
+                    <th className="p-3">Items Count</th>
+                    <th className="p-3">Invoice Total</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3">Deleted Date</th>
+                    <th className="p-3 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {archivedPOs.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="p-8 text-center text-slate-400">
+                        No deleted invoices in the vault. All operational invoices are active.
+                      </td>
+                    </tr>
+                  ) : (
+                    archivedPOs.map(po => (
+                      <tr key={po.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
+                        <td className="p-3 font-mono font-bold text-rose-600">{po.poNumber}</td>
+                        <td className="p-3 font-semibold text-slate-800 dark:text-slate-200">{po.supplierName}</td>
+                        <td className="p-3 text-slate-600 dark:text-slate-400">{po.items?.length || 0} product lines</td>
+                        <td className="p-3 font-bold text-slate-900 dark:text-white">{formatCurrency(po.totalAmount)}</td>
+                        <td className="p-3">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300">
+                            ARCHIVED (Stock Deducted)
+                          </span>
+                        </td>
+                        <td className="p-3 text-slate-500 font-mono text-[11px]">{po.archivedAt?.slice(0, 10) || po.createdAt}</td>
+                        <td className="p-3 text-right">
+                          <div className="flex items-center justify-end space-x-2">
+                            <button
+                              type="button"
+                              onClick={() => restorePurchaseOrder(po.id)}
+                              className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1 shadow-xs transition"
+                              title="Restore invoice and add stock back to active inventory / POS"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Restore to Stock</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Archived Batches Table */}
+          <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+            <div className="p-3 bg-slate-50 dark:bg-slate-800/60 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+              <span className="font-bold text-xs text-slate-800 dark:text-slate-200 flex items-center space-x-1.5">
+                <Boxes className="w-4 h-4 text-rose-600" />
+                <span>Archived / Reversed Physical Batches ({archivedBatches.length})</span>
+              </span>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead className="bg-slate-50 dark:bg-slate-800/40 border-b border-slate-200 dark:border-slate-800 text-[10px] font-bold text-slate-500 uppercase">
+                  <tr>
+                    <th className="p-3">Batch / Lot #</th>
+                    <th className="p-3">Medicine Name</th>
+                    <th className="p-3">Linked Invoice (GRN)</th>
+                    <th className="p-3">Initial Units</th>
+                    <th className="p-3">Unit Cost</th>
+                    <th className="p-3">Status</th>
+                    <th className="p-3 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {archivedBatches.length === 0 ? (
+                    <tr>
+                      <td colSpan={7} className="p-8 text-center text-slate-400">
+                        No individual batches archived in the vault.
+                      </td>
+                    </tr>
+                  ) : (
+                    archivedBatches.map(b => (
+                      <tr key={b.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition">
+                        <td className="p-3 font-mono font-bold text-rose-600">{b.batchNumber}</td>
+                        <td className="p-3 font-semibold text-slate-800 dark:text-slate-200">{b.productName}</td>
+                        <td className="p-3 font-mono text-slate-600 dark:text-slate-400">{b.grnNumber || '—'}</td>
+                        <td className="p-3 font-bold text-slate-800 dark:text-slate-200">{b.initialStock || b.quantityOnHand} units</td>
+                        <td className="p-3 font-mono text-slate-600 dark:text-slate-400">{formatCurrency(b.unitCost)}</td>
+                        <td className="p-3">
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-300">
+                            ARCHIVED
+                          </span>
+                        </td>
+                        <td className="p-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => restoreBatch(b.id)}
+                            className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1 shadow-xs transition"
+                            title="Restore batch back to active stock"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            <span>Restore Batch</span>
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* MODAL 1: Create Purchase Order (Wide Landscape Workbench) */}
       {showPOModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-3 sm:p-5">
@@ -2013,17 +2621,41 @@ export const PurchasingPage: React.FC = () => {
             {/* PO Master Details (Supplier, Delivery Date, Delivery Notes) */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs bg-slate-50 dark:bg-slate-800/60 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 flex-shrink-0">
               <div>
-                <label className="font-semibold block mb-1 text-slate-800 dark:text-slate-200">
-                  Pharmaceutical Supplier <span className="text-rose-500">*</span>
-                </label>
+                <div className="flex justify-between items-center mb-1">
+                  <label className="font-semibold text-slate-800 dark:text-slate-200">
+                    Pharmaceutical Supplier <span className="text-rose-500">*</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickAddTarget('po');
+                      setShowQuickAddSupplier(true);
+                    }}
+                    className="text-[10px] text-brand-600 hover:text-brand-700 dark:text-brand-400 font-bold flex items-center space-x-0.5 transition"
+                    title="Register a new supplier vendor"
+                  >
+                    <Plus className="w-2.5 h-2.5" />
+                    <span>+ New Supplier</span>
+                  </button>
+                </div>
                 <select
                   value={supplierId}
-                  onChange={e => setSupplierId(e.target.value)}
-                  className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-slate-800 font-semibold focus:ring-2 focus:ring-brand-500 border-slate-300 dark:border-slate-600"
+                  onChange={e => {
+                    if (e.target.value === '__ADD_NEW__') {
+                      setQuickAddTarget('po');
+                      setShowQuickAddSupplier(true);
+                      return;
+                    }
+                    setSupplierId(e.target.value);
+                  }}
+                  className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-slate-800 font-semibold focus:ring-2 focus:ring-brand-500 border-slate-300 dark:border-slate-600 text-xs"
                 >
                   {suppliers.map(s => (
                     <option key={s.id} value={s.id}>{s.name} ({s.code}) — Credit: {s.paymentTermsDays} Days</option>
                   ))}
+                  <option value="__ADD_NEW__" className="text-brand-600 font-bold">
+                    ➕ + Register New Supplier...
+                  </option>
                 </select>
                 <span className="text-[10px] text-slate-400 mt-0.5 block">Accredited wholesale pharmaceutical distributor</span>
               </div>
@@ -2077,11 +2709,47 @@ export const PurchasingPage: React.FC = () => {
                 </button>
               </div>
 
+              {selectedPOLineIds.length > 0 && (
+                <div className="bg-brand-50 dark:bg-brand-950/50 border-b border-brand-200 dark:border-brand-800 px-3 py-2 flex items-center justify-between gap-2 flex-shrink-0 animate-in fade-in">
+                  <div className="flex items-center space-x-2 text-xs font-bold text-brand-900 dark:text-brand-200">
+                    <span className="px-2 py-0.5 bg-brand-600 text-white rounded-md text-[11px] font-extrabold">
+                      {selectedPOLineIds.length} Selected
+                    </span>
+                    <span>item{selectedPOLineIds.length > 1 ? 's' : ''} in purchase order</span>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPOLineIds([])}
+                      className="px-2.5 py-1 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                    >
+                      Clear Selection
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleBulkDeletePOLines}
+                      className="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1 shadow-sm transition"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Selected ({selectedPOLineIds.length})</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="overflow-x-auto overflow-y-auto max-h-[42vh] flex-1">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead className="bg-slate-50 dark:bg-slate-800/60 sticky top-0 z-10 border-b border-slate-200 dark:border-slate-700">
                     <tr className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
-                      <th className="p-2.5 text-center w-10">#</th>
+                      <th className="p-2.5 text-center w-12">
+                        <input
+                          type="checkbox"
+                          checked={poLines.length > 0 && selectedPOLineIds.length === poLines.length}
+                          onChange={handleToggleSelectAllPOLines}
+                          className="rounded border-slate-300 text-brand-600 focus:ring-brand-500 w-4 h-4 cursor-pointer"
+                          title="Select all items"
+                        />
+                      </th>
                       <th className="p-2.5 min-w-[240px]">Medicine Formulation / Product (From Catalogue) <span className="text-rose-500">*</span></th>
                       <th className="p-2.5 w-24 text-center">Stock on Hand</th>
                       <th className="p-2.5 min-w-[120px] text-center">Order Unit</th>
@@ -2108,9 +2776,17 @@ export const PurchasingPage: React.FC = () => {
                       const isNegativeMargin = profitPerUnit < 0;
 
                       return (
-                        <tr key={line.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                          <td className="p-2.5 text-center font-mono text-slate-400 font-bold">
-                            {idx + 1}
+                        <tr key={line.id} className={`hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors ${selectedPOLineIds.includes(line.id) ? 'bg-brand-50/60 dark:bg-brand-950/30' : ''}`}>
+                          <td className="p-2.5 text-center">
+                            <div className="flex items-center justify-center space-x-1.5">
+                              <input
+                                type="checkbox"
+                                checked={selectedPOLineIds.includes(line.id)}
+                                onChange={() => handleToggleSelectPOLine(line.id)}
+                                className="rounded border-slate-300 text-brand-600 focus:ring-brand-500 w-4 h-4 cursor-pointer"
+                              />
+                              <span className="font-mono text-slate-400 text-[10px] font-bold">{idx + 1}</span>
+                            </div>
                           </td>
                           <td className="p-2.5">
                             <select
@@ -2118,6 +2794,7 @@ export const PurchasingPage: React.FC = () => {
                               onChange={e => handleUpdatePOLine(line.id, 'productId', e.target.value)}
                               className="w-full px-2.5 py-1.5 border rounded-lg bg-white dark:bg-slate-800 font-semibold focus:ring-2 focus:ring-brand-500 border-slate-300 dark:border-slate-600 text-xs"
                             >
+                              <option value="">-- Select Medicine / Product --</option>
                               {products.map(p => (
                                 <option key={p.id} value={p.id}>
                                   {p.brandName} {p.strength ? `• ${p.strength}` : ''}
@@ -2236,6 +2913,20 @@ export const PurchasingPage: React.FC = () => {
                   </tbody>
                 </table>
               </div>
+
+                <div className="bg-slate-50 dark:bg-slate-800/80 px-3 py-2 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleAddPOLine}
+                    className="px-3 py-1.5 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-sm transition"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>+ Add Another Product Line</span>
+                  </button>
+                  <span className="text-xs text-slate-500 font-medium">
+                    {poLines.length} product line(s) in this purchase order
+                  </span>
+                </div>
             </div>
 
             {/* PO Modal Footer / Summary */}
@@ -2326,6 +3017,18 @@ export const PurchasingPage: React.FC = () => {
                 </p>
               </div>
               <div className="flex items-center space-x-2">
+                {isAutoSaving ? (
+                  <span className="px-2.5 py-1 rounded-lg text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300 border border-amber-300 dark:border-amber-800 flex items-center space-x-1 animate-pulse">
+                    <RefreshCw className="w-3 h-3 animate-spin text-amber-600" />
+                    <span>Auto-saving draft...</span>
+                  </span>
+                ) : lastAutoSavedTime ? (
+                  <span className="hidden sm:flex px-2.5 py-1 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 items-center space-x-1 shadow-2xs">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Draft Saved ({lastAutoSavedTime})</span>
+                  </span>
+                ) : null}
+
                 {purchaseModalMode === 'view' ? (
                   <button
                     type="button"
@@ -2349,13 +3052,23 @@ export const PurchasingPage: React.FC = () => {
                 ) : null}
                 <button 
                   type="button" 
-                  onClick={() => setShowGRNModal(false)}
+                  onClick={() => handleCloseGRNModal(true)}
                   className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
                 >
                   <X className="w-5 h-5" />
                 </button>
               </div>
             </div>
+
+            {/* Approved Invoice Edit Notice */}
+            {purchaseModalMode === 'edit' && selectedPOForModal && (selectedPOForModal.status === 'APPROVED' || selectedPOForModal.status === 'COMPLETED' || selectedPOForModal.approvalStatus === 'APPROVED') && (
+              <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 rounded-xl p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start space-x-2.5 flex-shrink-0">
+                <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+                <div>
+                  <span className="font-bold">Approved Invoice — Stock Live in POS & Inventory:</span> Saving edits will update existing product quantities, costs, and selling prices in-place with zero duplication. Any newly added product lines will auto-flow into active inventory.
+                </div>
+              </div>
+            )}
 
             {/* In-Modal Guidance Banner */}
             <div className="bg-emerald-50/70 dark:bg-emerald-950/40 p-3 rounded-xl border border-emerald-100 dark:border-emerald-900/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs flex-shrink-0">
@@ -2379,14 +3092,37 @@ export const PurchasingPage: React.FC = () => {
             {/* Stock Receiving Top Bar (Supplier, Audit Reference, Unified Batch, Receiving Bay, Delivery Note) */}
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3 text-xs bg-slate-50 dark:bg-slate-800/60 p-3.5 rounded-xl border border-slate-200 dark:border-slate-700 flex-shrink-0">
               <div>
-                <label className="font-semibold block mb-1 text-slate-800 dark:text-slate-200">
-                  Wholesale Supplier <span className="text-rose-500">*</span>
-                </label>
+                <div className="flex justify-between items-center mb-1">
+                  <label className="font-semibold text-slate-800 dark:text-slate-200">
+                    Wholesale Supplier <span className="text-rose-500">*</span>
+                  </label>
+                  {purchaseModalMode !== 'view' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickAddTarget('grn');
+                        setShowQuickAddSupplier(true);
+                      }}
+                      className="text-[10px] text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 font-bold flex items-center space-x-0.5 transition"
+                      title="Register and link a new supplier vendor on the fly"
+                    >
+                      <Plus className="w-2.5 h-2.5" />
+                      <span>+ New Supplier</span>
+                    </button>
+                  )}
+                </div>
                 <select
                   id="grn-supplier-select"
                   disabled={purchaseModalMode === 'view'}
                   value={grnSupplierId}
-                  onChange={e => setGrnSupplierId(e.target.value)}
+                  onChange={e => {
+                    if (e.target.value === '__ADD_NEW__') {
+                      setQuickAddTarget('grn');
+                      setShowQuickAddSupplier(true);
+                      return;
+                    }
+                    setGrnSupplierId(e.target.value);
+                  }}
                   className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-slate-800 font-semibold focus:ring-2 focus:ring-emerald-500 border-slate-300 dark:border-slate-600 text-xs disabled:opacity-75 disabled:bg-slate-100 dark:disabled:bg-slate-800/50"
                 >
                   {suppliers.map(s => (
@@ -2394,6 +3130,11 @@ export const PurchasingPage: React.FC = () => {
                       {s.name} ({s.code}) — Net {s.paymentTermsDays || 30} Days
                     </option>
                   ))}
+                  {purchaseModalMode !== 'view' && (
+                    <option value="__ADD_NEW__" className="text-emerald-600 font-bold">
+                      ➕ + Register New Supplier...
+                    </option>
+                  )}
                 </select>
                 <span className="text-[10px] text-slate-400 mt-0.5 block">Delivering distributor vendor</span>
               </div>
@@ -2509,33 +3250,112 @@ export const PurchasingPage: React.FC = () => {
             {/* Products Table */}
             <div className="flex-1 overflow-hidden flex flex-col border border-slate-200 dark:border-slate-700 rounded-xl">
               <div className="bg-slate-100 dark:bg-slate-800/90 px-3 py-2 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
-                <span className="font-bold text-xs text-slate-800 dark:text-slate-200 flex items-center space-x-1.5">
-                  <PackageCheck className="w-4 h-4 text-emerald-600" />
-                  <span>{purchaseModalMode === 'view' ? 'Purchase Order Line Items' : 'Received Inventory Lines'} ({grnItems.length} Products)</span>
-                </span>
                 <div className="flex items-center space-x-2">
-                  <span className="px-2.5 py-1 bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-sm">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>Auto-Assigned Batch: <strong className="font-mono">{grnBatchNumber}</strong></span>
+                  <span className="font-bold text-xs text-slate-800 dark:text-slate-200 flex items-center space-x-1.5">
+                    <PackageCheck className="w-4 h-4 text-emerald-600" />
+                    <span>{purchaseModalMode === 'view' ? 'Purchase Order Lines' : 'Delivered Stock Lines'}</span>
                   </span>
+                  <span className="px-2 py-0.5 bg-slate-200 dark:bg-slate-700 text-slate-800 dark:text-slate-200 rounded-md font-mono text-[10px] font-bold">
+                    {grnItems.length} / 500 lines
+                  </span>
+                </div>
+
+                <div className="flex items-center space-x-2">
+                  {/* In-Modal Search for fast navigation across up to 500 items */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 absolute left-2.5 top-2 text-slate-400" />
+                    <input
+                      type="text"
+                      value={modalLineSearch}
+                      onChange={e => setModalLineSearch(e.target.value)}
+                      placeholder="Filter lines (name, lot #)..."
+                      className="pl-8 pr-2.5 py-1 text-xs border rounded-lg bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-600 w-44 sm:w-56 focus:ring-1 focus:ring-emerald-500 font-medium"
+                    />
+                  </div>
+
+                  <span className="hidden sm:flex px-2.5 py-1 bg-emerald-100 dark:bg-emerald-950/80 text-emerald-800 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 rounded-lg text-xs font-bold items-center space-x-1 shadow-2xs">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Lot: <strong className="font-mono">{grnBatchNumber}</strong></span>
+                  </span>
+
                   {purchaseModalMode !== 'view' && (
-                    <button
-                      type="button"
-                      onClick={handleAddGRNItem}
-                      className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1 transition shadow-sm"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add Another Product</span>
-                    </button>
+                    <div className="flex items-center space-x-1.5">
+                      <button
+                        type="button"
+                        onClick={handleAddGRNItem}
+                        className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1 transition shadow-sm whitespace-nowrap"
+                        title="Add 1 new product row to invoice"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>+ Add Product Row</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAddMultipleGRNItems(5)}
+                        className="px-2 py-1 bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 rounded-lg text-xs font-bold transition shadow-2xs"
+                        title="Add 5 product lines at once"
+                      >
+                        +5
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleAddMultipleGRNItems(10)}
+                        className="px-2 py-1 bg-emerald-50 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800 hover:bg-emerald-100 rounded-lg text-xs font-bold transition shadow-2xs"
+                        title="Add 10 product lines at once"
+                      >
+                        +10
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>
+
+              {/* Bulk Action Bar for GRN / Stock Receiving */}
+              {selectedGRNItemIds.length > 0 && purchaseModalMode !== 'view' && (
+                <div className="bg-emerald-50 dark:bg-emerald-950/60 px-4 py-2 border-b border-emerald-200 dark:border-emerald-800 flex items-center justify-between animate-fadeIn">
+                  <div className="flex items-center space-x-2 text-xs font-bold text-emerald-900 dark:text-emerald-200">
+                    <span className="px-2 py-0.5 bg-emerald-600 text-white rounded-md text-[11px] font-extrabold">
+                      {selectedGRNItemIds.length} Selected
+                    </span>
+                    <span>item{selectedGRNItemIds.length > 1 ? 's' : ''} in stock receiving sheet</span>
+                  </div>
+                  <div className="flex items-center space-x-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedGRNItemIds([])}
+                      className="px-2.5 py-1 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
+                    >
+                      Clear Selection
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleBulkDeleteGRNItems}
+                      className="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1 shadow-sm transition"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Delete Selected ({selectedGRNItemIds.length})</span>
+                    </button>
+                  </div>
+                </div>
+              )}
 
               <div className="overflow-x-auto overflow-y-auto max-h-[44vh] flex-1">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead className="bg-slate-50 dark:bg-slate-800/60 sticky top-0 z-10 border-b border-slate-200 dark:border-slate-700">
                     <tr className="text-[10px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
-                      <th className="p-2 text-center w-8">#</th>
+                      <th className="p-2 text-center w-12">
+                        {purchaseModalMode !== 'view' ? (
+                          <input
+                            type="checkbox"
+                            checked={grnItems.length > 0 && selectedGRNItemIds.length === grnItems.length}
+                            onChange={handleToggleSelectAllGRNItems}
+                            className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 w-4 h-4 cursor-pointer"
+                            title="Select all items"
+                          />
+                        ) : (
+                          <span>#</span>
+                        )}
+                      </th>
                       <th className="p-2 min-w-[210px]">Medicine / Product <span className="text-rose-500">*</span></th>
                       <th className="p-2 w-28 text-center">Unit Type <span className="text-rose-500">*</span></th>
                       <th className="p-2 min-w-[125px]">Batch / Lot # <span className="text-rose-500">*</span></th>
@@ -2551,7 +3371,15 @@ export const PurchasingPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                    {grnItems.map((item, idx) => {
+                    {grnItems
+                      .filter((item, idx) => {
+                        if (!modalLineSearch.trim()) return true;
+                        const q = modalLineSearch.toLowerCase();
+                        const matchedProduct = products.find(p => p.id === item.productId);
+                        const name = (item.isNewProduct ? item.newBrandName : matchedProduct?.brandName) || '';
+                        return name.toLowerCase().includes(q) || (item.batchNumber && item.batchNumber.toLowerCase().includes(q)) || String(idx + 1) === q;
+                      })
+                      .map((item, idx) => {
                       const matchedProduct = products.find(p => p.id === item.productId);
                       const unitProfit = (item.sellingPrice || 0) - (item.unitCost || 0);
                       const lineCostSubtotal = (item.qty || 0) * (item.unitCost || 0);
@@ -2561,9 +3389,21 @@ export const PurchasingPage: React.FC = () => {
                       const activeUnit = item.unitType || (item.isNewProduct ? (item.newBaseUnit || 'Tablet') : (matchedProduct?.baseUnit || 'Piece'));
 
                       return (
-                        <tr key={item.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
-                          <td className="p-2 text-center font-mono text-slate-400 font-bold">
-                            {idx + 1}
+                        <tr key={item.id} className={`hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors ${selectedGRNItemIds.includes(item.id) ? 'bg-emerald-50/60 dark:bg-emerald-950/30' : ''}`}>
+                          <td className="p-2 text-center">
+                            {purchaseModalMode !== 'view' ? (
+                              <div className="flex items-center justify-center space-x-1.5">
+                                <input
+                                  type="checkbox"
+                                  checked={selectedGRNItemIds.includes(item.id)}
+                                  onChange={() => handleToggleSelectGRNItem(item.id)}
+                                  className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 w-4 h-4 cursor-pointer"
+                                />
+                                <span className="font-mono text-slate-400 text-[10px] font-bold">{idx + 1}</span>
+                              </div>
+                            ) : (
+                              <span className="font-mono text-slate-400 text-[10px] font-bold">{idx + 1}</span>
+                            )}
                           </td>
 
                           {/* Medicine Name / Product Column */}
@@ -2603,6 +3443,7 @@ export const PurchasingPage: React.FC = () => {
                                     onChange={e => handleUpdateGRNItem(item.id, 'productId', e.target.value)}
                                     className="w-full px-2 py-1.5 border rounded-lg bg-white dark:bg-slate-800 font-semibold focus:ring-2 focus:ring-emerald-500 border-slate-300 dark:border-slate-600 text-xs disabled:opacity-75 disabled:bg-slate-100 dark:disabled:bg-slate-800/50"
                                   >
+                                    <option value="">-- Select Medicine / Product --</option>
                                     <option value="__NEW_PRODUCT__" className="font-bold text-emerald-600">
                                       ✨ + Add New Medicine / Product...
                                     </option>
@@ -2866,6 +3707,44 @@ export const PurchasingPage: React.FC = () => {
                   </tbody>
                 </table>
               </div>
+
+              {purchaseModalMode !== 'view' && (
+                <div className="bg-slate-50 dark:bg-slate-800/80 px-3 py-2 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
+                  <div className="flex items-center space-x-2">
+                    <button
+                      type="button"
+                      onClick={handleAddGRNItem}
+                      className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-sm transition"
+                    >
+                      <Plus className="w-4 h-4" />
+                      <span>+ Add Another Product Line</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddMultipleGRNItems(5)}
+                      className="px-2.5 py-1.5 bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950 dark:hover:bg-emerald-900 text-emerald-800 dark:text-emerald-300 rounded-lg text-xs font-bold transition"
+                    >
+                      +5 Lines
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddMultipleGRNItems(10)}
+                      className="px-2.5 py-1.5 bg-emerald-100 hover:bg-emerald-200 dark:bg-emerald-950 dark:hover:bg-emerald-900 text-emerald-800 dark:text-emerald-300 rounded-lg text-xs font-bold transition"
+                    >
+                      +10 Lines
+                    </button>
+                  </div>
+                  <div className="flex items-center space-x-3 text-xs text-slate-500 dark:text-slate-400 font-medium">
+                    {lastAutoSavedTime && (
+                      <span className="flex items-center space-x-1 text-emerald-600 dark:text-emerald-400 font-bold">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>Draft saved ({lastAutoSavedTime})</span>
+                      </span>
+                    )}
+                    <span>{grnItems.length} / 500 lines total</span>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Stock Receiving Financial Summary Footer */}
@@ -2967,7 +3846,7 @@ export const PurchasingPage: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setShowGRNModal(false)}
+                        onClick={() => handleCloseGRNModal(false)}
                         className="px-4 py-2 border rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-300 dark:border-slate-700"
                       >
                         Close
@@ -3003,7 +3882,7 @@ export const PurchasingPage: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setShowGRNModal(false)}
+                        onClick={() => handleCloseGRNModal(true)}
                         className="px-4 py-2 border rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-300 dark:border-slate-700"
                       >
                         Cancel
@@ -3020,7 +3899,7 @@ export const PurchasingPage: React.FC = () => {
                     <>
                       <button
                         type="button"
-                        onClick={() => setShowGRNModal(false)}
+                        onClick={() => handleCloseGRNModal(true)}
                         className="px-4 py-2 border rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-300 dark:border-slate-700"
                       >
                         Cancel
@@ -3317,18 +4196,42 @@ export const PurchasingPage: React.FC = () => {
               </div>
 
               <div>
-                <label className="font-semibold block mb-1 text-slate-800 dark:text-slate-200">
-                  Origin Supplier <span className="text-rose-500">*</span>
-                </label>
+                <div className="flex justify-between items-center mb-1">
+                  <label className="font-semibold text-slate-800 dark:text-slate-200">
+                    Origin Supplier <span className="text-rose-500">*</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickAddTarget('editBatch');
+                      setShowQuickAddSupplier(true);
+                    }}
+                    className="text-[10px] text-brand-600 hover:text-brand-700 dark:text-brand-400 font-bold flex items-center space-x-0.5 transition"
+                    title="Register a new supplier vendor"
+                  >
+                    <Plus className="w-2.5 h-2.5" />
+                    <span>+ New Supplier</span>
+                  </button>
+                </div>
                 <select
                   value={editSupplierId}
-                  onChange={e => setEditSupplierId(e.target.value)}
-                  className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-slate-800 font-semibold focus:ring-2 focus:ring-brand-500 border-slate-300 dark:border-slate-600"
+                  onChange={e => {
+                    if (e.target.value === '__ADD_NEW__') {
+                      setQuickAddTarget('editBatch');
+                      setShowQuickAddSupplier(true);
+                      return;
+                    }
+                    setEditSupplierId(e.target.value);
+                  }}
+                  className="w-full px-3 py-2 border rounded-lg bg-white dark:bg-slate-800 font-semibold focus:ring-2 focus:ring-brand-500 border-slate-300 dark:border-slate-600 text-xs"
                 >
                   <option value="">-- Select Supplier --</option>
                   {suppliers.map(s => (
                     <option key={s.id} value={s.id}>{s.name}</option>
                   ))}
+                  <option value="__ADD_NEW__" className="text-brand-600 font-bold">
+                    ➕ + Register New Supplier...
+                  </option>
                 </select>
               </div>
 
@@ -3500,6 +4403,7 @@ export const PurchasingPage: React.FC = () => {
                               onChange={e => handleUpdateEditBatchItem(idx, 'productId', e.target.value)}
                               className="w-full p-1.5 border rounded-lg bg-white dark:bg-slate-800 font-semibold text-xs border-slate-300 dark:border-slate-600 focus:ring-1 focus:ring-brand-500"
                             >
+                              <option value="">-- Select Medicine / Product --</option>
                               {products.map(p => (
                                 <option key={p.id} value={p.id}>{p.brandName} ({p.dosageForm || 'Form'})</option>
                               ))}
@@ -3609,6 +4513,20 @@ export const PurchasingPage: React.FC = () => {
                   </tbody>
                 </table>
               </div>
+
+                <div className="bg-slate-50 dark:bg-slate-800/80 px-3 py-2 border-t border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleAddProductToEditBatch}
+                    className="px-3 py-1.5 bg-brand-600 hover:bg-brand-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-sm transition"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>+ Add Product to Batch</span>
+                  </button>
+                  <span className="text-xs text-slate-500 font-medium">
+                    {editBatchItems.length} product line(s) in this batch
+                  </span>
+                </div>
             </div>
 
             {/* Bottom Summary Bar & Action Buttons */}
@@ -3677,6 +4595,13 @@ export const PurchasingPage: React.FC = () => {
           </form>
         </div>
       )}
+
+      {/* QUICK ADD SUPPLIER SUB-MODAL */}
+      <QuickAddSupplierModal
+        isOpen={showQuickAddSupplier}
+        onClose={() => setShowQuickAddSupplier(false)}
+        onSupplierCreated={handleSupplierCreated}
+      />
     </div>
   );
 };

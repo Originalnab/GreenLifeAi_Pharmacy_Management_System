@@ -1,3 +1,5 @@
+name: greenlifeai_pharmacy_management_system-copy
+
 services:
   # --------------------------------------------------------------------------
   # 1. PostgreSQL 16 Relational Database Engine (Authoritative Persistence)
@@ -87,6 +89,8 @@ services:
       dockerfile: Dockerfile
     image: greenlifeai_pharmacy_management_system-frontend:latest
     container_name: greenlifeai_frontend
+    volumes:
+      - ./Frontend/dist:/usr/share/nginx/html
     ports:
       - "80:80"
     depends_on:

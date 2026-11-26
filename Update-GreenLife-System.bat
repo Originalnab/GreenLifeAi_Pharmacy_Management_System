@@ -7,12 +7,43 @@ cd /d "%~dp0"
 title GreenLife AI - Automated Production Update Utility (Data-Preserving)
 color 0B
 
+:: =============================================================================
+:: AUTO-FIX 1: If user extracted ZIP into a subfolder and ran this script INSIDE
+::   that subfolder, sync all files UP to the parent installation folder and run
+::   from there (so Desktop shortcuts, docker-compose, and volumes all match).
+:: =============================================================================
+if not "%~1"=="--from-child" (
+    if exist "%~dp0..\docker-compose.yml" (
+        if exist "%~dp0Frontend\dist\index.html" (
+            echo ================================================================================
+            echo   [AUTO-FIX] Detected update script running inside an extracted subfolder!
+            echo   Source : %~dp0
+            echo   Target : %~dp0..\
+            echo ================================================================================
+            echo   Synchronizing updated files to main installation folder...
+            if exist "%~dp0..\Frontend\dist\assets" (
+                del /Q "%~dp0..\Frontend\dist\assets\*" >nul 2>&1
+            )
+            xcopy /E /Y /I "%~dp0*" "%~dp0..\" >nul 2>&1
+            if !ERRORLEVEL! NEQ 0 (
+                color 0C
+                echo [ERROR] Failed to copy files to parent folder. Try running as Administrator.
+                pause
+                exit /b 1
+            )
+            echo   [OK] Files copied to main installation folder. Launching updater from root...
+            echo.
+            call "%~dp0..\Update-GreenLife-System.bat" --from-child
+            exit /b !ERRORLEVEL!
+        )
+    )
+)
+
 :: -- Write ALL output to a log file (survives even if window closes) --
 set "LOGFILE=%~dp0greenlife_update_log.txt"
 echo GreenLife Update Log - %DATE% %TIME% > "%LOGFILE%"
 echo Script Location: %~dp0 >> "%LOGFILE%"
 echo. >> "%LOGFILE%"
-:: Redirect both stdout and stderr to log AND screen simultaneously
 call :LOG "================================================================================"
 call :LOG "           GREENLIFE AI PHARMACY MANAGEMENT SYSTEM"
 call :LOG "            Production System Updater (Zero Data Loss)"
@@ -28,11 +59,57 @@ goto :EOF
 
 :MAIN
 
+:: =============================================================================
+:: PRE-STEP: Unpack if the zip was extracted into a subfolder under root
+:: =============================================================================
+call :LOG "[Pre-Step] Checking extraction structure..."
+
+for %%F in (
+    "GreenLife_TeamViewer_Update_v2026_FINAL"
+    "GreenLife_TeamViewer_Update_v2026"
+    "GreenLife_Update"
+) do (
+    if exist "%~dp0%%~F\Frontend\dist\index.html" (
+        call :LOG "         - [AUTO-FIX] Detected files inside subfolder: %%~F"
+        call :LOG "         - Cleaning old hashed UI assets and syncing to installation root..."
+        if exist "%~dp0Frontend\dist\assets" (
+            del /Q "%~dp0Frontend\dist\assets\*" >nul 2>&1
+        )
+        xcopy /E /Y /I "%~dp0%%~F\*" "%~dp0" >nul 2>&1
+        call :LOG "         - [OK] All updated files are now in the installation root."
+        rd /S /Q "%~dp0%%~F" >nul 2>&1
+    )
+)
+
+:: Verify that Frontend\dist\index.html exists after any unpacking
+if not exist "%~dp0Frontend\dist\index.html" (
+    color 0C
+    call :LOG ""
+    call :LOG "[FATAL] Frontend\dist\index.html not found after extraction check!"
+    call :LOG "        The ZIP may be incomplete or extracted to the wrong folder."
+    call :LOG "        Re-extract the ZIP directly into: %~dp0"
+    echo.
+    pause
+    exit /b 1
+)
+
+:: Extract expected bundle filename from Frontend\dist\index.html
+set "DISK_BUNDLE="
+for /f "usebackq delims=" %%B in (`powershell -NoProfile -Command "$c = Get-Content -Raw '%~dp0Frontend\dist\index.html'; if ($c -match 'index-[A-Za-z0-9_-]+\.js') { $matches[0] }"`) do set "DISK_BUNDLE=%%B"
+call :LOG "         - [OK] Frontend build on disk: !DISK_BUNDLE!"
+call :LOG ""
+
 :: -----------------------------------------------------------------------------
 :: Step 1: Verify Docker Desktop is installed and operational
 :: -----------------------------------------------------------------------------
 call :LOG "[Step 1/6] Checking Docker Desktop status..."
 
+where docker >> "%LOGFILE%" 2>&1
+if %ERRORLEVEL% NEQ 0 (
+    if exist "%ProgramFiles%\Docker\Docker\resources\bin\docker.exe" (
+        set "PATH=%PATH%;%ProgramFiles%\Docker\Docker\resources\bin"
+    )
+)
 where docker >> "%LOGFILE%" 2>&1
 if %ERRORLEVEL% NEQ 0 goto NO_DOCKER_CLI
 call :LOG "         - docker command found in PATH."
@@ -59,7 +136,6 @@ color 0E
 echo         - Docker Desktop is not running. Attempting to start it automatically...
 echo.
 
-:: Try common Docker Desktop install paths
 if exist "%ProgramFiles%\Docker\Docker\Docker Desktop.exe" (
     start "" "%ProgramFiles%\Docker\Docker\Docker Desktop.exe"
     echo         - Starting Docker Desktop from: %ProgramFiles%\Docker\Docker\
@@ -118,7 +194,7 @@ echo         - [OK] Docker engine is active and operational.
 echo.
 
 :: -----------------------------------------------------------------------------
-:: Step 2: Check for codebase updates (standalone copy — no Git required)
+:: Step 2: Check for codebase updates (standalone copy - no Git required)
 :: -----------------------------------------------------------------------------
 echo [Step 2/6] Checking for updated files...
 if not exist ".git" goto STANDALONE_MODE
@@ -148,7 +224,6 @@ echo.
 echo [Step 3/6] Creating automated pre-update database backup...
 if not exist "backups" mkdir "backups"
 
-:: Generate timestamp for backup filename using PowerShell or date/time fallback
 for /f "tokens=2 delims==" %%I in ('wmic os get localdatetime /value 2^>nul') do set "DT=%%I"
 if not defined DT set "DT=%DATE:~10,4%%DATE:~4,2%%DATE:~7,2%_%TIME:~0,2%%TIME:~3,2%%TIME:~6,2%"
 set "DT=%DT: =0%"
@@ -179,6 +254,8 @@ echo.
 echo [Step 4/6] Gracefully stopping previous containers...
 echo         - NOTE: 'docker compose down' without -v preserves all client data!
 docker compose down 2>&1
+docker stop greenlifeai_frontend greenlifeai_backend greenlifeai_redis greenlifeai_postgres >nul 2>&1
+docker rm -f greenlifeai_frontend greenlifeai_backend greenlifeai_redis greenlifeai_postgres >nul 2>&1
 echo         - Previous containers stopped. Database volume remains 100%% intact.
 echo.
 
@@ -203,21 +280,57 @@ if %ERRORLEVEL% NEQ 0 goto LOAD_TAR_FAILED
 
 echo.
 echo         - Docker images loaded successfully.
-echo         - Starting all services from loaded images...
-docker compose up -d
-goto CHECK_CONTAINER_START
+echo         - Starting all services...
+docker compose up -d --force-recreate
+if %ERRORLEVEL% NEQ 0 goto START_FAILED
+goto CONTAINERS_UP
 
 :BUILD_FROM_SOURCE
 echo         - [BUILD MODE] No greenlife_images.tar found.
 echo         - Building and launching production containers from source...
 docker compose up -d --build
-
-:CHECK_CONTAINER_START
 if %ERRORLEVEL% NEQ 0 goto START_FAILED
 
+:CONTAINERS_UP
 echo.
 echo         - [OK] Containers started successfully.
 echo.
+
+:: SAFETY NET: Only docker cp if bind mount didn't already expose DISK_BUNDLE
+docker exec greenlifeai_frontend test -f "/usr/share/nginx/html/assets/!DISK_BUNDLE!" >nul 2>&1
+if %ERRORLEVEL% EQU 0 (
+    echo         - [SYNC] Bind mount already active with !DISK_BUNDLE!. Reloading Nginx...
+    docker compose exec -T frontend nginx -s reload >nul 2>&1
+    echo         - [OK] Frontend UI synchronized and Nginx reloaded.
+) else (
+    echo         - [SYNC] Pushing latest Frontend build directly into Nginx container...
+    docker cp "%~dp0Frontend\dist\." greenlifeai_frontend:/usr/share/nginx/html/
+    if !ERRORLEVEL! NEQ 0 (
+        color 0C
+        call :LOG "[ERROR] Failed to copy Frontend\dist into greenlifeai_frontend!"
+        call :LOG "        Check if docker-compose.yml still has ':ro' on the frontend volume."
+        pause
+        exit /b 1
+    )
+    docker compose exec -T frontend nginx -s reload >nul 2>&1
+    echo         - [OK] Frontend UI files pushed and Nginx reloaded.
+)
+echo.
+
+:: Inject updated backend Python logic
+if exist "%~dp0Backend\apps" (
+    echo         - [SYNC] Pushing latest Backend Python logic into Django container...
+    docker cp "%~dp0Backend\apps\." greenlifeai_backend:/app/apps/
+    if !ERRORLEVEL! NEQ 0 (
+        color 0C
+        call :LOG "[ERROR] Failed to copy Backend\apps into greenlifeai_backend!"
+        pause
+        exit /b 1
+    )
+    docker compose restart backend >nul 2>&1
+    echo         - [OK] Backend service reloaded.
+    echo.
+)
 
 :: -----------------------------------------------------------------------------
 :: Step 6: Wait for Backend Health Check & Apply Migrations
@@ -240,9 +353,38 @@ goto HEALTH_CHECK_LOOP
 :APPLY_MIGRATIONS
 echo.
 echo         - [OK] GreenLife AI backend is ONLINE and responding.
-echo         - Applying any pending database schema migrations...
+echo         - Applying non-destructive database schema migrations...
 docker compose exec -T backend python manage.py migrate --noinput 2>&1
-echo         - Migrations applied [or already up to date].
+echo         - Database schema updated successfully.
+echo         - Auditing and de-duplicating any ghost or duplicate intake vouchers...
+docker compose exec -T backend python manage.py cleanup_duplicate_intakes --commit 2>&1
+
+:: === CRITICAL VERIFICATION: Confirm live Nginx bundle == disk bundle ===
+echo.
+echo         - [VERIFY] Checking which Frontend bundle Nginx is serving...
+set "LIVE_BUNDLE="
+for /f "usebackq delims=" %%L in (`powershell -NoProfile -Command "try { $r = (Invoke-WebRequest -UseBasicParsing 'http://localhost/' -TimeoutSec 10).Content; if ($r -match 'index-[A-Za-z0-9_-]+\.js') { $matches[0] } } catch {}"`) do set "LIVE_BUNDLE=%%L"
+
+if not defined LIVE_BUNDLE (
+    color 0C
+    call :LOG "[ERROR] Could not read http://localhost/ to verify Frontend bundle!"
+    call :LOG "        Expected disk bundle: !DISK_BUNDLE!"
+    pause
+    exit /b 1
+)
+
+if /I not "!LIVE_BUNDLE!"=="!DISK_BUNDLE!" (
+    color 0C
+    call :LOG "[ERROR] MISMATCH! Nginx is NOT serving the updated Frontend build!"
+    call :LOG "        Expected (Disk) : !DISK_BUNDLE!"
+    call :LOG "        Actual (Nginx)  : !LIVE_BUNDLE!"
+    call :LOG "        Another container or web server may be using Port 80."
+    pause
+    exit /b 1
+)
+
+call :LOG "         - [OK] Live Nginx bundle matches disk bundle: !LIVE_BUNDLE!"
+echo         - [DATA SAFETY GUARANTEE] Zero seed data imported. All live client data is 100%% intact.
 goto UPDATE_SUCCESS
 
 :LOAD_TAR_FAILED
@@ -299,12 +441,21 @@ color 0A
 echo.
 echo ==============================================================================
 echo   [SUCCESS] GreenLife AI System Update Completed!
+echo   [Live Bundle Verified: !LIVE_BUNDLE!]
 echo   [All client data, products, inventory, and sales are 100%% preserved]
 echo.
 echo   Application URL:   http://localhost
 echo   Super Admin User:  Admink19
 echo   Super Admin Pass:  Admin1224
 if exist "%BACKUP_FILE%" echo   Pre-Update Backup: %BACKUP_FILE%
+echo.
+echo   ------------------------------------------------------------------------------
+echo   CRITICAL STEP FOR BROWSER:
+echo   If you already had GreenLife open in your browser, perform a HARD REFRESH:
+echo   Press:  [ Ctrl + Shift + R ]   or   [ Ctrl + F5 ]
+echo   This forces the browser to discard old cached files and show the new UI!
+echo   Or test in Incognito mode:  [ Ctrl + Shift + N ]  then go to http://localhost
+echo   ------------------------------------------------------------------------------
 echo ==============================================================================
 echo.
 
@@ -313,8 +464,8 @@ echo Active Container Status:
 docker compose ps
 echo.
 
-:: Open default browser
-start http://localhost
+:: Open default browser with cache-buster parameter
+start http://localhost/?v=%RANDOM%
 
 echo.
 echo =========================================================

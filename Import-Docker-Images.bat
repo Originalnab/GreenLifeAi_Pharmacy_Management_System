@@ -76,6 +76,9 @@ echo.
 echo [Step 4/5] Safely restarting containers with updated images (Preserving Database Volume)...
 :: NOTE: Never use -v! Volume greenlifeai_postgres_volume preserves all customer and pharmacy records.
 docker compose down
+:: Remove any lingering containers by name to prevent cross-folder project collisions
+docker stop greenlifeai_frontend greenlifeai_backend greenlifeai_redis greenlifeai_postgres >nul 2>&1
+docker rm -f greenlifeai_frontend greenlifeai_backend greenlifeai_redis greenlifeai_postgres >nul 2>&1
 echo.
 echo Starting containers...
 docker compose up -d

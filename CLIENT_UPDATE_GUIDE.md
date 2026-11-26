@@ -1,130 +1,76 @@
-# GreenLife AI — Client Machine Automated Production Update Guide
+# GreenLife AI — Client Machine Update & Data Safety Guide
 
-This guide describes how to safely apply system updates to the GreenLife AI Pharmacy Management System on the client's local production computer with **100% database data preservation**.
-
----
-
-## 🛡️ Enterprise Data Preservation Guarantee
-
-> [!IMPORTANT]
-> **Zero Data Loss Guarantee**:
-> - All sales records, patient data, stock batches, dispensations, and custom settings stored in `greenlifeai_postgres_volume` are **strictly preserved**.
-> - An automated SQL database snapshot (`backups\greenlife_db_pre_update_YYYYMMDD_HHMMSS.sql`) is automatically created before any containers are stopped.
-> - The destructive `-v` flag is never used during updates.
+This guide outlines the production deployment rules and safe update procedures for client pharmacy workstations to ensure **zero data loss** and **zero database pollution**.
 
 ---
 
-## ⚡ Method 1: 1-Click Update (Online / Connected Client PC)
+## 1. The GreenLife AI Update Matrix
 
-Use this method if the client PC has internet access or is synced via Git/Zip copy.
+When deploying improvements or fixes to a client workstation, determine which component is changing:
 
-### Steps on the Client Machine:
-1. Ensure **Docker Desktop** is open and running (the whale icon in the taskbar is steady green).
-2. Copy the latest project files to the client machine (or run `git pull`).
-3. Double-click **`Update-GreenLife-System.bat`**.
-4. The script will automatically:
-   - Check Docker engine health.
-   - Pull latest code updates (if git-connected).
-   - **Take an automatic safety backup** of the current database into `backups\`.
-   - Safely stop old containers without touching the database volume.
-   - Build and start updated containers with the new frontend and backend.
-   - Apply any new database migrations.
-   - Poll backend health check until online.
-   - Automatically launch the browser at `http://localhost`.
+| Component | Files Involved | When Needed? | Database Impact | How to Deploy via TeamViewer |
+| :--- | :--- | :--- | :--- | :--- |
+| **Frontend UI** | `Frontend/dist/` | New UI buttons, receipt layout editor, sales report date selectors, reset modal | **0% DB Impact.** Completely safe. | Unzip new `dist/` into `Frontend/dist/`. Run `docker compose restart frontend` (takes 2 seconds). |
+| **Backend Code** | `Backend/apps/`, `Backend/greenlife/` | New API endpoints, calculation formulas, report aggregations | **0% DB Record Impact.** Business logic only. | Copy updated Python files into `Backend/`. Run `docker compose restart backend`. |
+| **Database Migrations** | `Backend/apps/*/migrations/` | Adding new columns/tables (e.g., receipt custom tender toggles) | **Non-destructive.** Adds new schema fields without touching existing rows. | Run `docker compose exec -T backend python manage.py migrate`. |
+| **Seed Data** | `Backend/seed_all.py`, `seed_*.py` | **ONLY for brand new, empty systems.** | **POLLUTION RISK.** Injects dummy products, fake stock batches, and test accounts. | **NEVER RUN ON LIVE CLIENTS!** Gated behind `Import-Starter-Seed-Data.bat` with manual confirmation. |
 
 ---
 
-## ⚡ Method 2: Offline Update via USB (No Internet on Client PC)
+## 2. Safe Update Procedure via TeamViewer (Standard Update)
 
-Use this method if the pharmacy computer is completely offline.
+### Step 1: Copy Update Package
+Transfer `GreenLife_TeamViewer_Update_v2026.zip` to the client desktop via TeamViewer file transfer.
 
-### Step A: On the Developer PC (Connected):
-1. Double-click **`Export-Docker-Images.bat`**.
-2. This creates **`greenlife_images.tar`** (~350MB) containing all 4 pre-built Docker images.
-3. Copy `greenlife_images.tar` and the project folder onto a USB flash drive.
-
-### Step B: On the Client PC (Offline):
-1. Insert the USB drive and copy the project folder (including `greenlife_images.tar`) to the client's Desktop.
-2. Ensure Docker Desktop is running.
-3. Double-click **`Import-Docker-Images.bat`**.
-4. The script loads the updated images, takes a pre-update backup of any existing database, applies updates safely, and launches `http://localhost`.
-
----
-
-## ⚙️ What the Automated Script Does (Step-by-Step)
-
+### Step 2: Extract Files
+Extract the zip into the client installation folder:
 ```
-[Step 1/6] Verifies Docker Engine is running.
-      │
-[Step 2/6] Checks for codebase updates (git pull or local files).
-      │
-[Step 3/6] 🔒 TAKES AUTOMATIC PRE-UPDATE DATABASE BACKUP to backups/*.sql.
-      │
-[Step 4/6] Gracefully stops old containers (database volume PRESERVED 100%).
-      │
-[Step 5/6] Builds and starts updated containers with latest features.
-      │
-[Step 6/6] Runs database migrations, verifies healthcheck, and opens browser.
+C:\GreenLife\GreenLifeAi_Pharmacy_Management_System - Copy\
 ```
+This updates:
+- `docker-compose.yml` (pinned to project `name: greenlifeai_pharmacy_management_system-copy` to ensure 100% volume and network match)
+- `Frontend/dist/` (compiled UI with receipt canvas, sales reports, reset center)
+- `Backend/` (updated views, serializers, entrypoint safeguards)
+- `Update-GreenLife-System.bat`
+- `Install-Desktop-Icon.bat` (optional desktop shortcut updater)
+
+### Step 3: Run the Updater
+Double-click `Update-GreenLife-System.bat`.
+1. It automatically creates a pre-update safety backup in `database/backups/`.
+2. It stops previous containers cleanly (preserving the persistent PostgreSQL volume).
+3. It starts the updated containers.
+4. It applies non-destructive schema migrations (`migrate`).
+5. **It guarantees 0% seed data injection**, keeping the client's real inventory, sales, suppliers, and customer profiles 100% intact.
 
 ---
 
-## 🔍 Verification Checklist
+## 3. Quick Component Updates (Without Full Container Re-creation)
 
-After the update script completes:
-
-1. **Verify All Containers are Active**:
-   Open PowerShell and run:
-   ```bash
-   docker compose ps
+If only the Frontend UI was modified (e.g. receipt design changes, printer tab, reports):
+1. Overwrite `Frontend/dist/` with the new build.
+2. In PowerShell or Command Prompt, run:
+   ```cmd
+   docker compose restart frontend
    ```
-   All four services should show status `Up` or `Up (healthy)`:
-   - `greenlifeai_frontend` (Port `80`)
-   - `greenlifeai_backend` (Port `8000`)
-   - `greenlifeai_postgres` (Port `5434->5432`)
-   - `greenlifeai_redis` (Port `6380->6379`)
+3. Hard-refresh the browser: `Ctrl + F5`. Done!
 
-2. **Verify API Healthcheck**:
-   In browser:
-   ```text
-   http://localhost/api/v1/health/
+If only Backend Python code was modified:
+1. Overwrite the specific `Backend/apps/...` files.
+2. Run:
+   ```cmd
+   docker compose restart backend
    ```
-   Response:
-   ```json
-   {
-     "status": "ONLINE",
-     "service": "GreenLife AI Pharmacy Management System Backend API",
-     "version": "1.0.0-rc",
-     "database": "PostgreSQL 16 (Authoritative)"
-   }
-   ```
-
-3. **Verify Existing Client Data**:
-   - Log in at `http://localhost`.
-   - Go to **Sales History**, **Inventory**, and **Settings** to confirm all previous client transactions, inventory balances, and users remain intact.
-
-4. **Sign In Credentials**:
-   - **Username**: `Admink19`
-   - **Password**: `Admin1224`
+3. Done!
 
 ---
 
-## 🛟 Troubleshooting & FAQs
+## 4. Disaster Recovery & Selective Reset
 
-### Q1: The script says `[ERROR] Docker Desktop is not running!`
-- **Solution**: Open Docker Desktop from the Windows Start menu. Wait 30 seconds for the engine to initialize, then run `Update-GreenLife-System.bat` again.
-
-### Q2: Where is the backup file located?
-- **Solution**: Check the `backups\` folder in the root directory. Files are named:
-  `backups\greenlife_db_pre_update_YYYYMMDD_HHMMSS.sql`.
-
-### Q3: How do other computers on the pharmacy Wi-Fi access the system?
-- **Solution**:
-  1. On the host PC, run `ipconfig` in Command Prompt to get its IPv4 address (e.g. `192.168.1.50`).
-  2. On cashier or pharmacist laptops/terminals on the same Wi-Fi, open Chrome or Edge and go to:
-     ```text
-     http://192.168.1.50
-     ```
-
----
-*© 2026 GreenLife AI — Enterprise Pharmacy Management System.*
+If the client pharmacy ever wants to reset their system for fresh operations (e.g., clearing test sales after staff training):
+1. Log in as Super Admin (`Admink19`).
+2. Go to **Settings** -> **Disaster Recovery, Automated Backups & System Reset**.
+3. Click **"Open System Reset Center..."**.
+4. The system lets the user selectively choose which modules to wipe:
+   - Check **Sales & POS Transactions** and **Inventory Batches** to clear test data.
+   - Uncheck **Product Catalogue**, **Suppliers**, **Staff Accounts**, and **Company Profile** to keep all their real medications, prices, and licenses.
+5. The system automatically creates a timestamped safety backup before resetting any tables.

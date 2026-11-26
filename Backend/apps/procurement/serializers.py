@@ -21,13 +21,20 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
     supplier_name = serializers.CharField(source='supplier.name', read_only=True)
     created_by_name = serializers.CharField(source='created_by.name', read_only=True)
     lines = PurchaseOrderLineSerializer(many=True, read_only=True)
+    approval_status = serializers.SerializerMethodField()
+
+    def get_approval_status(self, obj):
+        if obj.status in ['APPROVED', 'COMPLETED'] or obj.approved_by is not None:
+            return 'APPROVED'
+        return 'PENDING'
 
     class Meta:
         model = PurchaseOrder
         fields = [
             'id', 'branch', 'supplier', 'supplier_name', 'po_number',
-            'status', 'total_estimated_cost', 'created_by',
+            'status', 'approval_status', 'total_estimated_cost', 'created_by',
             'created_by_name', 'approved_by', 'lines',
+            'is_deleted', 'deleted_at', 'deleted_reason',
             'created_at', 'updated_at'
         ]
         read_only_fields = ['id', 'created_at', 'updated_at']
@@ -73,7 +80,8 @@ class GoodsReceiptNoteSerializer(serializers.ModelSerializer):
             'id', 'branch', 'purchase_order', 'supplier', 'supplier_name',
             'grn_number', 'supplier_invoice_number', 'total_invoice_amount',
             'received_by', 'received_by_name', 'storage_location',
-            'storage_location_name', 'lines', 'received_at'
+            'storage_location_name', 'lines',
+            'is_deleted', 'deleted_at', 'deleted_reason', 'received_at'
         ]
         read_only_fields = ['id', 'received_at']
 

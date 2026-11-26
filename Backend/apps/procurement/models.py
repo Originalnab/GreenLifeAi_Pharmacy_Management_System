@@ -24,6 +24,17 @@ class PurchaseOrder(UUIDModel, TimestampedModel, BranchAwareModel):
         blank=True,
         related_name='purchase_orders_approved'
     )
+    # Soft-delete / Vault fields
+    is_deleted = models.BooleanField(default=False)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    deleted_by = models.ForeignKey(
+        'authentication.User',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='purchase_orders_deleted'
+    )
+    deleted_reason = models.TextField(blank=True, default='')
 
     class Meta:
         db_table = 'purchase_orders'
@@ -88,6 +99,17 @@ class GoodsReceiptNote(UUIDModel, BranchAwareModel):
         related_name='grns_stored'
     )
     received_at = models.DateTimeField(auto_now_add=True)
+    # Soft-delete / Vault fields
+    is_deleted = models.BooleanField(default=False)
+    deleted_at = models.DateTimeField(null=True, blank=True)
+    deleted_by = models.ForeignKey(
+        'authentication.User',
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name='grns_deleted'
+    )
+    deleted_reason = models.TextField(blank=True, default='')
 
     class Meta:
         db_table = 'goods_receipt_notes'

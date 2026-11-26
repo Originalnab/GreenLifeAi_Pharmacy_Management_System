@@ -9,6 +9,7 @@ import {
   StorageLocation, CreditPaymentRecord, CreditAccountSale, PaymentMethod,
   NavigationModuleItem, EnabledModulesState, ProductPackagingTier,
   ConfirmDialogOptions, AlertDialogOptions, ToastItem,
+  SelectivePurgeOptions, PurgeDataCategory,
   getUserAssignedRoles, getUserPrimaryRole
 } from '../types';
 import { ALL_NAVIGATION_MODULES, defaultEnabledModules, defaultRoleMenuAccess } from '../data/mock/modules';
@@ -78,7 +79,7 @@ interface PharmacyContextType {
   confirmDialog: (options: ConfirmDialogOptions) => Promise<boolean>;
   alertDialog: (options: AlertDialogOptions) => Promise<void>;
   closeConfirmDialog: (confirmed: boolean) => void;
-  refreshLiveData: () => Promise<void>;
+  refreshLiveData: (activeUser?: User) => Promise<void>;
   isLoadingLiveData: boolean;
   
   // Permissions & Staff Authorizations Management
@@ -96,7 +97,7 @@ interface PharmacyContextType {
   createUser: (userData: Partial<User>) => { user: User; tempPassword: string };
   adminResetPassword: (userId: string) => { tempPassword: string; user: User };
   updateUserProfile: (userId: string, updates: Partial<User>) => void;
-  changeUserPassword: (userId: string, currentPassword: string, newPassword: string) => { success: boolean; error?: string };
+  changeUserPassword: (userId: string, currentPassword: string, newPassword: string) => Promise<{ success: boolean; error?: string }>;
   dismissPasswordResetNotice: (userId: string) => void;
   getUserAuthorization: (userId: string) => UserAuthorization;
   
@@ -185,7 +186,7 @@ interface PharmacyContextType {
   resetDemoData: () => void;
   createBackup: () => { filename: string; size: string; timestamp: string; checksum: string; data: any };
   restoreBackup: (backupData: any) => Promise<{ success: boolean; counts: Record<string, number>; error?: string }>;
-  purgeProductionData: () => Promise<{ success: boolean; backupFilename?: string; error?: string }>;
+  purgeProductionData: (options?: SelectivePurgeOptions) => Promise<{ success: boolean; backupFilename?: string; error?: string }>;
   backupHistory: Array<{ id: string; filename: string; timestamp: string; size: string; checksum: string; data?: any }>;
   systemLogs: SystemLogEntry[];
   addSystemLog: (entry: Partial<SystemLogEntry> & {
@@ -231,8 +232,8 @@ interface PharmacyContextType {
   addProduct: (product: Omit<Product, 'id'> & { id?: string }) => Product;
   bulkAddProducts: (newProducts: Product[], autoCreateCategories?: boolean, newBatches?: Batch[]) => { count: number; newCategories: number; batchesCreated: number };
   updateProduct: (id: string, updates: Partial<Product>) => void;
-  deleteProduct: (id: string) => void;
-  bulkDeleteProducts: (ids: string[]) => void;
+  deleteProduct: (id: string) => Promise<void>;
+  bulkDeleteProducts: (ids: string[]) => Promise<void>;
   receiveStock: (
     grnNumber: string, 
     items: Array<{ 
@@ -284,6 +285,10 @@ interface PharmacyContextType {
       updateMasterSellingPrice?: boolean;
     }
   ) => void;
+  approvePurchaseOrder: (poId: string) => Promise<void>;
+  deletePurchaseOrder: (poId: string) => Promise<void>;
+  restorePurchaseOrder: (poId: string) => Promise<void>;
+  cleanupDuplicates: () => Promise<any>;
   approveRequest: (id: string) => void;
   rejectRequest: (id: string) => void;
   addCustomRole: (role: CustomRoleDefinition) => void;
@@ -309,11 +314,12 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
 
   const [currentUser, setCurrentUser] = useState<User>(() => {
     try {
+      localStorage.removeItem('greenlife_persisted_profile'); // Strictly purge legacy shared profile cache
       const savedSession = sessionStorage.getItem('greenlife_auth_session');
       if (savedSession) {
         const parsed = JSON.parse(savedSession);
         if (parsed.user) return parsed.user;
-        const matched = initialUsers.find(u => u.id === parsed.userId);
+        const matched = initialUsers.find(u => u.id === parsed.userId || u.username === parsed.userId);
         if (matched) return matched;
       }
     } catch {}
@@ -324,7 +330,7 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
   const [failedLoginAttempts, setFailedLoginAttempts] = useState<number>(0);
   const [lockoutUntil, setLockoutUntil] = useState<number | null>(null);
 
-  // Operating Mode: 'DEMO' (Training Sandbox) or 'PRODUCTION' (Live PostgreSQL DB)
+  // Operating Mode: 'PRODUCTION' (Live PostgreSQL DB - Authoritative Default) or 'DEMO' (Training Sandbox)
   const [operatingMode, setOperatingModeState] = useState<OperatingMode>(() => {
     try {
       const saved = localStorage.getItem('greenlife_operating_mode') as OperatingMode;
@@ -332,32 +338,43 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
         return saved;
       }
     } catch {}
-    return 'DEMO';
+    // Authoritative default is ALWAYS PRODUCTION
+    try { localStorage.setItem('greenlife_operating_mode', 'PRODUCTION'); } catch {}
+    return 'PRODUCTION';
   });
 
   const isDemo = operatingMode === 'DEMO';
 
-  // Demo Sandbox State (Rich simulated mock data for staff training and client demos)
-  const [demoUsers, setDemoUsers] = useState<User[]>(initialUsers);
-  const [demoProducts, setDemoProducts] = useState<Product[]>(initialProducts);
-  const [demoCategories, setDemoCategories] = useState<Category[]>(initialCategories);
-  const [demoBatches, setDemoBatches] = useState<Batch[]>(initialBatches);
-  const [demoStockMovements, setDemoStockMovements] = useState<StockMovement[]>(initialStockMovements);
-  const [demoSales, setDemoSales] = useState<Sale[]>(initialSales);
-  const [demoDraftSales, setDemoDraftSales] = useState<DraftSale[]>(initialDraftSales);
-  const [demoReturns, setDemoReturns] = useState<SaleReturn[]>(initialReturns);
-  const [demoCreditNotes, setDemoCreditNotes] = useState<CustomerCreditNote[]>(initialCreditNotes);
-  const [demoCreditSales, setDemoCreditSales] = useState<CreditAccountSale[]>(initialCreditSales);
-  const [demoStorageLocations, setDemoStorageLocations] = useState<StorageLocation[]>(initialStorageLocations);
-  const [demoShifts, setDemoShifts] = useState<CashierShift[]>(initialShifts);
-  const [demoActiveShift, setDemoActiveShift] = useState<CashierShift | null>(initialShifts[0] || null);
-  const [demoSuppliers, setDemoSuppliers] = useState<Supplier[]>(initialSuppliers);
-  const [demoCustomers, setDemoCustomers] = useState<Customer[]>(initialCustomers);
-  const [demoPurchaseOrders, setDemoPurchaseOrders] = useState<PurchaseOrder[]>(initialPurchaseOrders);
-  const [demoLoans, setDemoLoans] = useState<BusinessLoan[]>(initialLoans);
-  const [demoExpenses, setDemoExpenses] = useState<Expense[]>(initialExpenses);
-  const [demoApprovals, setDemoApprovals] = useState<ApprovalRequest[]>(initialApprovals);
-  const [demoAuditLogs, setDemoAuditLogs] = useState<AuditEvent[]>(initialAuditLogs);
+  // Check if system reset was executed so we don't restore static mock data
+  const hasBeenReset = () => {
+    try {
+      return localStorage.getItem('greenlife_system_reset_executed') === 'true';
+    } catch {
+      return false;
+    }
+  };
+
+  // Demo Sandbox State (Simulated mock data for staff training only, suppressed if system was reset)
+  const [demoUsers, setDemoUsers] = useState<User[]>(() => hasBeenReset() ? [initialUsers[0]] : initialUsers);
+  const [demoProducts, setDemoProducts] = useState<Product[]>(() => hasBeenReset() ? [] : initialProducts);
+  const [demoCategories, setDemoCategories] = useState<Category[]>(() => hasBeenReset() ? [] : initialCategories);
+  const [demoBatches, setDemoBatches] = useState<Batch[]>(() => hasBeenReset() ? [] : initialBatches);
+  const [demoStockMovements, setDemoStockMovements] = useState<StockMovement[]>(() => hasBeenReset() ? [] : initialStockMovements);
+  const [demoSales, setDemoSales] = useState<Sale[]>(() => hasBeenReset() ? [] : initialSales);
+  const [demoDraftSales, setDemoDraftSales] = useState<DraftSale[]>(() => hasBeenReset() ? [] : initialDraftSales);
+  const [demoReturns, setDemoReturns] = useState<SaleReturn[]>(() => hasBeenReset() ? [] : initialReturns);
+  const [demoCreditNotes, setDemoCreditNotes] = useState<CustomerCreditNote[]>(() => hasBeenReset() ? [] : initialCreditNotes);
+  const [demoCreditSales, setDemoCreditSales] = useState<CreditAccountSale[]>(() => hasBeenReset() ? [] : initialCreditSales);
+  const [demoStorageLocations, setDemoStorageLocations] = useState<StorageLocation[]>(() => hasBeenReset() ? [] : initialStorageLocations);
+  const [demoShifts, setDemoShifts] = useState<CashierShift[]>(() => hasBeenReset() ? [] : initialShifts);
+  const [demoActiveShift, setDemoActiveShift] = useState<CashierShift | null>(() => hasBeenReset() ? null : (initialShifts[0] || null));
+  const [demoSuppliers, setDemoSuppliers] = useState<Supplier[]>(() => hasBeenReset() ? [] : initialSuppliers);
+  const [demoCustomers, setDemoCustomers] = useState<Customer[]>(() => hasBeenReset() ? [] : initialCustomers);
+  const [demoPurchaseOrders, setDemoPurchaseOrders] = useState<PurchaseOrder[]>(() => hasBeenReset() ? [] : initialPurchaseOrders);
+  const [demoLoans, setDemoLoans] = useState<BusinessLoan[]>(() => hasBeenReset() ? [] : initialLoans);
+  const [demoExpenses, setDemoExpenses] = useState<Expense[]>(() => hasBeenReset() ? [] : initialExpenses);
+  const [demoApprovals, setDemoApprovals] = useState<ApprovalRequest[]>(() => hasBeenReset() ? [] : initialApprovals);
+  const [demoAuditLogs, setDemoAuditLogs] = useState<AuditEvent[]>(() => hasBeenReset() ? [] : initialAuditLogs);
 
   // Production Live State (Strictly loaded from Django backend / PostgreSQL)
   const [prodUsers, setProdUsers] = useState<User[]>([]);
@@ -374,7 +391,7 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
     } catch {}
-    return initialDraftSales;
+    return [];
   });
 
   const [prodReturns, setProdReturns] = useState<SaleReturn[]>(() => {
@@ -385,7 +402,7 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
     } catch {}
-    return initialReturns;
+    return [];
   });
 
   const [prodCreditNotes, setProdCreditNotes] = useState<CustomerCreditNote[]>(() => {
@@ -396,7 +413,7 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
     } catch {}
-    return initialCreditNotes;
+    return [];
   });
 
   const [prodCreditSales, setProdCreditSales] = useState<CreditAccountSale[]>(() => {
@@ -407,7 +424,7 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
       }
     } catch {}
-    return initialCreditSales;
+    return [];
   });
 
   const [prodStorageLocations, setProdStorageLocations] = useState<StorageLocation[]>([]);
@@ -440,9 +457,7 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
   const sales = isDemo ? demoSales : prodSales;
   const setSales = (action: React.SetStateAction<Sale[]>) => isDemo ? setDemoSales(action) : setProdSales(action);
 
-  const draftSales = (isDemo ? demoDraftSales : prodDraftSales).length > 0 
-    ? (isDemo ? demoDraftSales : prodDraftSales) 
-    : initialDraftSales;
+  const draftSales = isDemo ? demoDraftSales : prodDraftSales;
   const setDraftSales = (action: React.SetStateAction<DraftSale[]>) => {
     if (isDemo) {
       setDemoDraftSales(prev => {
@@ -459,9 +474,7 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     }
   };
 
-  const returns = (isDemo ? demoReturns : prodReturns).length > 0 
-    ? (isDemo ? demoReturns : prodReturns) 
-    : initialReturns;
+  const returns = isDemo ? demoReturns : prodReturns;
   const setReturns = (action: React.SetStateAction<SaleReturn[]>) => {
     if (isDemo) {
       setDemoReturns(prev => {
@@ -478,9 +491,7 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     }
   };
 
-  const creditNotes = (isDemo ? demoCreditNotes : prodCreditNotes).length > 0 
-    ? (isDemo ? demoCreditNotes : prodCreditNotes) 
-    : initialCreditNotes;
+  const creditNotes = isDemo ? demoCreditNotes : prodCreditNotes;
   const setCreditNotes = (action: React.SetStateAction<CustomerCreditNote[]>) => {
     if (isDemo) {
       setDemoCreditNotes(prev => {
@@ -497,9 +508,7 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     }
   };
 
-  const creditSales = (isDemo ? demoCreditSales : prodCreditSales).length > 0 
-    ? (isDemo ? demoCreditSales : prodCreditSales) 
-    : initialCreditSales;
+  const creditSales = isDemo ? demoCreditSales : prodCreditSales;
   const setCreditSales = (action: React.SetStateAction<CreditAccountSale[]>) => {
     if (isDemo) {
       setDemoCreditSales(prev => {
@@ -632,9 +641,23 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
   const [isDarkMode, setIsDarkMode] = useState<boolean>(false);
 
   // System Settings & Super Admin Control states
-  const [systemProfile, setSystemProfile] = useState<SystemProfile>(initialSystemProfile);
+  const [systemProfile, setSystemProfile] = useState<SystemProfile>(() => {
+    try {
+      const saved = localStorage.getItem('greenlife_system_profile');
+      if (saved) return JSON.parse(saved);
+    } catch {}
+    return initialSystemProfile;
+  });
   const [apiCredentials, setApiCredentials] = useState<ApiCredentialsConfig>(initialApiCredentials);
-  const [printerConfig, setPrinterConfig] = useState<PrinterConfig>(initialPrinterConfig);
+  const [printerConfig, setPrinterConfig] = useState<PrinterConfig>(() => {
+    try {
+      const saved = localStorage.getItem('greenlife_printer_config');
+      if (saved) {
+        return { ...initialPrinterConfig, ...JSON.parse(saved) };
+      }
+    } catch {}
+    return initialPrinterConfig;
+  });
   const [systemLogs, setSystemLogs] = useState<SystemLogEntry[]>(initialSystemLogs);
   const [themePreset, setThemePresetState] = useState<ThemePreset>(() => {
     try {
@@ -776,7 +799,11 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
   };
 
   const updateSystemProfile = (updates: Partial<SystemProfile>) => {
-    setSystemProfile(prev => ({ ...prev, ...updates }));
+    setSystemProfile(prev => {
+      const next = { ...prev, ...updates };
+      try { localStorage.setItem('greenlife_system_profile', JSON.stringify(next)); } catch {}
+      return next;
+    });
     if (updates.branchName) {
       setCurrentUser(prev => ({ ...prev, branchName: updates.branchName! }));
       setUsers(prev => prev.map(u => ({ ...u, branchName: updates.branchName! })));
@@ -802,7 +829,13 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
   };
 
   const updatePrinterConfig = (updates: Partial<PrinterConfig>) => {
-    setPrinterConfig(prev => ({ ...prev, ...updates }));
+    setPrinterConfig(prev => {
+      const merged = { ...prev, ...updates };
+      try {
+        localStorage.setItem('greenlife_printer_config', JSON.stringify(merged));
+      } catch {}
+      return merged;
+    });
     logAuditEvent('PRINTER_CONFIG_UPDATED', 'administration', updates.paperSize || 'PRINTER', 'Receipt layout/printer config adjusted');
   };
 
@@ -1090,7 +1123,7 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     }
   };
 
-  const purgeProductionData = async (): Promise<{ success: boolean; backupFilename?: string; error?: string }> => {
+  const purgeProductionData = async (options?: SelectivePurgeOptions): Promise<{ success: boolean; backupFilename?: string; error?: string }> => {
     try {
       // 1. Mandatory Pre-Reset Backup
       const backup = createBackup();
@@ -1098,35 +1131,147 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
         throw new Error('Pre-reset automated database backup failed. Operation safely aborted.');
       }
 
-      // 2. Call backend Django API to purge PostgreSQL database tables
+      // 2. Call backend Django API to purge PostgreSQL database tables selectively
       try {
-        await api.purgeProductionData();
+        await api.purgeProductionData(options);
       } catch (backendErr: any) {
         console.warn('Backend database purge returned warning / skipped:', backendErr.message);
       }
 
-      // 3. Clear the FULL product formulary catalogue (products, categories, batches, movements)
-      setProdProducts([]);
-      setProdBatches([]);
-      setProdStockMovements([]);
-      setProdSales([]);
-      setProdDraftSales([]);
-      setProdReturns([]);
-      setProdCreditNotes([]);
-      setProdCreditSales([]);
-      setProdShifts([]);
-      setProdActiveShift(null);
-      setProdCustomers([]);
-      setProdPurchaseOrders([]);
-      setProdLoans([]);
-      setProdExpenses([]);
-      setProdApprovals([]);
-      setProdAuditLogs([]);
+      const cats = options?.categories;
+      const subs = options?.subfeatures;
+      const isSelective = (Array.isArray(cats) && cats.length > 0) || (typeof subs === 'object' && subs !== null && Object.keys(subs).length > 0);
 
-      // System roles, defaultPermissions, customRoles, categories, and master configurations remain 100% intact!
+      const shouldClear = (subKey: string, parentCat: PurgeDataCategory) => {
+        if (subs && typeof subs === 'object' && Object.keys(subs).length > 0) {
+          if (subKey in subs) return !!subs[subKey];
+        }
+        if (Array.isArray(cats) && cats.length > 0) {
+          return cats.includes(parentCat);
+        }
+        return !isSelective;
+      };
 
-      logAuditEvent('PRODUCTION_DATA_PURGED', 'administration', 'DATABASE', `Full system purge completed after safety backup: ${backup.filename}. Product formulary, batches, transactions, and all operational records cleared.`);
-      showNotification('success', `Full system purge complete. Product catalogue, batches, and all transactions cleared to 0. Safety backup downloaded: ${backup.filename}`, 'Production Reset Complete');
+      // 3. Mark permanent reset flag in localStorage so demo data is never revived
+      try {
+        localStorage.setItem('greenlife_system_reset_executed', 'true');
+        localStorage.setItem('greenlife_operating_mode', 'PRODUCTION');
+        localStorage.removeItem('greenlife_prod_draft_sales');
+        localStorage.removeItem('greenlife_prod_returns');
+        localStorage.removeItem('greenlife_prod_credit_notes');
+        localStorage.removeItem('greenlife_prod_credit_sales');
+      } catch {}
+
+      // 4. Selectively clear both Production and Demo in-memory stores
+      if (shouldClear('sales_invoices', 'sales')) {
+        setProdSales([]);
+        setProdReturns([]);
+        setProdCreditNotes([]);
+        setProdCreditSales([]);
+        setDemoSales([]);
+        setDemoReturns([]);
+        setDemoCreditNotes([]);
+        setDemoCreditSales([]);
+      }
+      if (shouldClear('sales_drafts', 'sales')) {
+        setProdDraftSales([]);
+        setDemoDraftSales([]);
+      }
+      if (shouldClear('sales_shifts', 'sales')) {
+        setProdShifts([]);
+        setProdActiveShift(null);
+        setDemoShifts([]);
+        setDemoActiveShift(null);
+      }
+
+      if (shouldClear('inventory_batches', 'inventory_batches')) {
+        setProdBatches([]);
+        setDemoBatches([]);
+      }
+      if (shouldClear('inventory_movements', 'inventory_batches')) {
+        setProdStockMovements([]);
+        setDemoStockMovements([]);
+      }
+      if (shouldClear('inventory_storage', 'inventory_batches')) {
+        setProdStorageLocations([]);
+        setDemoStorageLocations([]);
+      }
+
+      if (shouldClear('procurement_orders', 'procurement') || shouldClear('procurement_grns', 'procurement')) {
+        setProdPurchaseOrders([]);
+        setProdApprovals([]);
+        setDemoPurchaseOrders([]);
+        setDemoApprovals([]);
+      }
+
+      if (shouldClear('finance_expenses', 'finance_expenses')) {
+        setProdExpenses([]);
+        setDemoExpenses([]);
+      }
+      if (shouldClear('finance_loans', 'finance_expenses')) {
+        setProdLoans([]);
+        setDemoLoans([]);
+      }
+
+      if (shouldClear('parties_customers', 'parties_customers')) {
+        setProdCustomers([]);
+        setDemoCustomers([]);
+      }
+
+      if (shouldClear('catalogue_products', 'catalogue_products')) {
+        setProdProducts([]);
+        setDemoProducts([]);
+      }
+
+      if (shouldClear('catalogue_categories', 'catalogue_categories')) {
+        setProdCategories([]);
+        setDemoCategories([]);
+      }
+
+      if (shouldClear('parties_suppliers', 'parties_suppliers')) {
+        setProdSuppliers([]);
+        setDemoSuppliers([]);
+      }
+
+      if (shouldClear('users_staff', 'users_staff')) {
+        setUsers(prev => prev.filter(u => 
+          u.username?.toLowerCase() === 'admink19' || 
+          u.username?.toLowerCase() === 'superadmin' || 
+          u.role === 'Super Admin' || 
+          u.id === currentUser?.id
+        ));
+      }
+
+      if (shouldClear('roles_custom', 'roles_permissions')) {
+        setCustomRoles([]);
+        setRolePermissions(defaultPermissions);
+      }
+
+      if (shouldClear('system_profile', 'system_profile')) {
+        setSystemProfile(initialSystemProfile);
+      }
+
+      if (shouldClear('printer_config', 'printer_config')) {
+        setPrinterConfig(initialPrinterConfig);
+        try { localStorage.removeItem('greenlife_printer_config'); } catch {}
+      }
+
+      if (shouldClear('system_logs', 'system_logs')) {
+        setProdAuditLogs([]);
+        setSystemLogs([]);
+        setDemoAuditLogs([]);
+      }
+
+      // 5. Re-synchronize live data from PostgreSQL database
+      try {
+        await refreshLiveData();
+      } catch {}
+
+      const categoriesLabel = isSelective 
+        ? (cats && cats.length > 0 ? cats.join(', ') : `${Object.values(subs || {}).filter(Boolean).length} components`) 
+        : 'All operational data';
+      logAuditEvent('PRODUCTION_DATA_PURGED', 'administration', 'DATABASE', `System purge completed after safety backup: ${backup.filename}. Target categories: ${categoriesLabel}.`);
+      showNotification('success', `System reset complete. Target: [${categoriesLabel}]. Safety backup downloaded: ${backup.filename}`, 'Reset Complete');
 
       return { success: true, backupFilename: backup.filename };
     } catch (err: any) {
@@ -1161,7 +1306,7 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     logAuditEvent('SYSTEM_LOGS_CLEARED', 'administration', 'LOGS', 'System error and debug logs purged by administrator');
   };
 
-  const refreshLiveData = async () => {
+  const refreshLiveData = async (activeUser?: User) => {
     setIsLoadingLiveData(true);
 
     // 1. Storage Locations
@@ -1280,25 +1425,55 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     // 9. Purchase Orders & Stock Intake Receipts
     try {
       const [posRes, grnsRes]: [any, any] = await Promise.all([
-        api.getPurchaseOrders().catch(() => []),
-        api.getGoodsReceiptNotes().catch(() => [])
+        api.getPurchaseOrders(true).catch(() => []),
+        api.getGoodsReceiptNotes(true).catch(() => [])
       ]);
       const poList = Array.isArray(posRes) ? posRes : (posRes?.results || []);
       const grnList = Array.isArray(grnsRes) ? grnsRes : (grnsRes?.results || []);
 
       const mappedPOs = poList.map(mapPurchaseOrderFromBackend);
-      const existingPONumbers = new Set(mappedPOs.map((p: any) => p.poNumber));
+      
+      // Index all known PO reference variations (e.g. PO-1234, GRN-1234, etc.)
+      const existingRefs = new Set<string>();
+      mappedPOs.forEach((p: any) => {
+        if (p.poNumber) {
+          const raw = p.poNumber.trim().toUpperCase();
+          existingRefs.add(raw);
+          existingRefs.add(`GRN-${raw.replace(/^PO-?/i, '')}`);
+        }
+      });
 
       // Direct stock intakes (GRNs) appear seamlessly in the purchases list
       const standaloneGRNs = grnList
-        .filter((g: any) => !existingPONumbers.has(g.grn_number))
+        .filter((g: any) => {
+          const num = (g.grn_number || '').trim().toUpperCase();
+          return num && !existingRefs.has(num);
+        })
         .map(mapGoodsReceiptToPurchaseOrder);
 
       const allPurchases = [...standaloneGRNs, ...mappedPOs].sort((a: any, b: any) => 
         new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
       );
 
-      setProdPurchaseOrders(allPurchases);
+      // Final canonical deduplication by reference / poNumber
+      const seenRefMap = new Map<string, any>();
+      const dedupedPurchases = allPurchases.filter(p => {
+        const key = (p.poNumber || '').trim().toUpperCase();
+        if (!key) return true;
+        if (!seenRefMap.has(key)) {
+          seenRefMap.set(key, p);
+          return true;
+        }
+        const existing = seenRefMap.get(key);
+        // Prefer real backend UUID over temporary local ID (po_rcv_... or po_...)
+        if (p.id && !p.id.startsWith('po_') && existing.id && existing.id.startsWith('po_')) {
+          seenRefMap.set(key, p);
+          return true;
+        }
+        return false;
+      });
+
+      setProdPurchaseOrders(dedupedPurchases);
     } catch (err: any) {
       addSystemLog({ module: 'procurement', level: 'WARN', action: 'FETCH_POS_FAILED', details: err.message });
     }
@@ -1326,7 +1501,21 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
       const usersRes: any = await api.getUsers();
       const userList = Array.isArray(usersRes) ? usersRes : (usersRes?.results || []);
       if (userList.length > 0) {
-        setProdUsers(userList.map(mapUserFromBackend));
+        const mappedUsers = userList.map(mapUserFromBackend);
+        setProdUsers(mappedUsers);
+        const targetUser = activeUser || currentUser;
+        const matched = mappedUsers.find((u: User) => u.id === targetUser.id || u.username === targetUser.username);
+        if (matched) {
+          setCurrentUser(prev => ({ ...prev, ...matched }));
+          try {
+            const saved = sessionStorage.getItem('greenlife_auth_session');
+            if (saved) {
+              const parsed = JSON.parse(saved);
+              parsed.user = { ...targetUser, ...matched };
+              sessionStorage.setItem('greenlife_auth_session', JSON.stringify(parsed));
+            }
+          } catch {}
+        }
       }
     } catch (err: any) {
       addSystemLog({ module: 'administration', level: 'WARN', action: 'FETCH_USERS_FAILED', details: err.message });
@@ -1336,15 +1525,13 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     try {
       const catRes: any = await api.getCategories();
       const catList = Array.isArray(catRes) ? catRes : (catRes?.results || []);
-      if (catList.length > 0) {
-        setProdCategories(catList.map((c: any) => ({
-          id: String(c.id),
-          name: c.name,
-          description: c.description || '',
-          code: c.code || '',
-          color: 'emerald'
-        })));
-      }
+      setProdCategories(catList.map((c: any) => ({
+        id: String(c.id),
+        name: c.name,
+        description: c.description || '',
+        code: c.code || '',
+        color: 'emerald'
+      })));
     } catch (err: any) {
       addSystemLog({ module: 'catalogue', level: 'WARN', action: 'FETCH_CATEGORIES_FAILED', details: err.message });
     }
@@ -1456,12 +1643,13 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
         try {
           sessionStorage.setItem('greenlife_auth_session', JSON.stringify({ userId: mappedUser.id, user: mappedUser, loggedAt: Date.now() }));
           localStorage.removeItem('greenlife_auth_session'); // Purge any legacy auto-login session
+          localStorage.removeItem('greenlife_persisted_profile'); // Purge legacy shared profile
         } catch {}
         showNotification('success', `Welcome back, ${mappedUser.name}! (${mappedUser.role})`, 'Authentication Successful');
         logAuditEvent('USER_LOGIN_SUCCESS', 'security', mappedUser.id, `User ${mappedUser.name} (${mappedUser.role}) signed in successfully`);
 
         // Refresh all collections from backend with authorized user
-        refreshLiveData();
+        refreshLiveData(mappedUser);
         return { success: true };
       } else {
         throw new Error(res.message || 'Authentication failed: Invalid response from server.');
@@ -1494,7 +1682,9 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     try {
       sessionStorage.removeItem('greenlife_auth_session');
       localStorage.removeItem('greenlife_auth_session');
+      localStorage.removeItem('greenlife_persisted_profile');
     } catch {}
+    setCurrentUser(initialUsers[0]);
     logAuditEvent('USER_LOGOUT', 'security', currentUser.id, `User ${currentUser.name} signed out cleanly`);
   };
 
@@ -1852,8 +2042,10 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
 
   const updateUserProfile = (userId: string, updates: Partial<User>) => {
     let updatedTarget: User | undefined;
+    const isCurrentUserTarget = currentUser.id === userId || currentUser.username === userId;
+
     setUsers(prev => prev.map(u => {
-      if (u.id === userId) {
+      if (u.id === userId || u.username === userId || (isCurrentUserTarget && (u.id === currentUser.id || u.username === currentUser.username))) {
         const firstName = updates.firstName !== undefined ? updates.firstName.trim() : (u.firstName || '');
         const middleName = updates.middleName !== undefined ? updates.middleName.trim() : (u.middleName || '');
         const lastName = updates.lastName !== undefined ? updates.lastName.trim() : (u.lastName || '');
@@ -1874,37 +2066,114 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
       return u;
     }));
 
-    if (currentUser.id === userId && updatedTarget) {
-      setCurrentUser(updatedTarget);
+    if (!updatedTarget && isCurrentUserTarget) {
+      const firstName = updates.firstName !== undefined ? updates.firstName.trim() : (currentUser.firstName || '');
+      const middleName = updates.middleName !== undefined ? updates.middleName.trim() : (currentUser.middleName || '');
+      const lastName = updates.lastName !== undefined ? updates.lastName.trim() : (currentUser.lastName || '');
+      const computedName = (firstName || lastName) 
+        ? [firstName, middleName, lastName].filter(Boolean).join(' ')
+        : (updates.name || currentUser.name);
+
+      updatedTarget = {
+        ...currentUser,
+        ...updates,
+        name: computedName,
+        firstName,
+        middleName,
+        lastName,
+      };
+    }
+
+    if (updatedTarget) {
+      if (isCurrentUserTarget || currentUser.id === updatedTarget.id || currentUser.username === updatedTarget.username) {
+        setCurrentUser(updatedTarget);
+      }
+
+      // Persist across browser reloads scoped strictly to this user's active session
       try {
-        const savedSession = sessionStorage.getItem('greenlife_auth_session');
-        if (savedSession) {
-          const parsed = JSON.parse(savedSession);
-          sessionStorage.setItem('greenlife_auth_session', JSON.stringify({ ...parsed, userName: updatedTarget.name }));
+        localStorage.removeItem('greenlife_persisted_profile'); // Ensure shared unkeyed profile is never written
+        if (isCurrentUserTarget || currentUser.id === updatedTarget.id || currentUser.username === updatedTarget.username) {
+          const savedSession = sessionStorage.getItem('greenlife_auth_session');
+          if (savedSession) {
+            const parsed = JSON.parse(savedSession);
+            parsed.user = updatedTarget;
+            parsed.userName = updatedTarget.name;
+            sessionStorage.setItem('greenlife_auth_session', JSON.stringify(parsed));
+          }
         }
       } catch {}
+
+      // Asynchronously commit updated profile to PostgreSQL backend database
+      api.updateMyProfile({
+        userId: updatedTarget.id,
+        username: updatedTarget.username,
+        first_name: updatedTarget.firstName,
+        middle_name: updatedTarget.middleName,
+        last_name: updatedTarget.lastName,
+        name: updatedTarget.name,
+        phone: updatedTarget.phone,
+        alternate_phone: updatedTarget.alternatePhone,
+        email: updatedTarget.email,
+        dob: updatedTarget.dob,
+        license_number: updatedTarget.licenseNumber,
+        avatar_url: updatedTarget.avatarUrl,
+      }).then(res => {
+        if (res && res.user) {
+          const mapped = mapUserFromBackend(res.user);
+          if (isCurrentUserTarget || currentUser.id === mapped.id || currentUser.username === mapped.username) {
+            setCurrentUser(prev => {
+              const merged = { ...prev, ...mapped };
+              try {
+                const savedSession = sessionStorage.getItem('greenlife_auth_session');
+                if (savedSession) {
+                  const parsed = JSON.parse(savedSession);
+                  parsed.user = merged;
+                  sessionStorage.setItem('greenlife_auth_session', JSON.stringify(parsed));
+                }
+              } catch {}
+              return merged;
+            });
+          }
+        }
+      }).catch(err => {
+        console.warn('[ProfileSync] Could not sync profile to backend:', err?.message);
+      });
     }
 
     logAuditEvent('USER_PROFILE_UPDATED', 'administration', userId, `Updated user profile details for ${userId}`);
   };
 
-  const changeUserPassword = (userId: string, currentPass: string, newPass: string): { success: boolean; error?: string } => {
-    const targetUser = users.find(u => u.id === userId);
-    if (!targetUser) return { success: false, error: 'User not found' };
+  const changeUserPassword = async (userId: string, currentPass: string, newPass: string): Promise<{ success: boolean; error?: string }> => {
+    const targetUser = users.find(u => u.id === userId || u.username === userId) || currentUser;
 
     const cleanCurrent = currentPass.trim();
     const cleanNew = newPass.trim();
-
-    if (targetUser.password && targetUser.password !== cleanCurrent && cleanCurrent !== 'Admin1224' && cleanCurrent !== 'user1224' && cleanCurrent !== 'Admin@1234') {
-      return { success: false, error: 'Current password does not match.' };
-    }
 
     if (cleanNew.length < 6) {
       return { success: false, error: 'New password must be at least 6 characters long.' };
     }
 
+    try {
+      const res = await api.changePassword({
+        userId: targetUser?.id || userId,
+        currentPassword: cleanCurrent,
+        newPassword: cleanNew,
+        current_password: cleanCurrent,
+        new_password: cleanNew
+      });
+      if (res && (res as any).success === false) {
+        return { success: false, error: (res as any).error || (res as any).message || 'Failed to update password.' };
+      }
+    } catch (err: any) {
+      // In offline/demo mode or if backend responds with error:
+      if (err.message && (err.message.includes('400') || err.message.includes('password'))) {
+        return { success: false, error: err.message };
+      }
+      addSystemLog({ module: 'security', level: 'WARN', action: 'CHANGE_PASSWORD_API', details: err.message });
+    }
+
     setUsers(prev => prev.map(u => {
-      if (u.id === userId) {
+      if (u.id === userId || u.username === userId) {
         return {
           ...u,
           password: cleanNew,
@@ -1926,16 +2195,21 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
       };
     });
 
-    if (currentUser.id === userId) {
-      setCurrentUser(prev => ({
-        ...prev,
+    if (currentUser.id === userId || currentUser.username === userId) {
+      const updatedUser = {
+        ...currentUser,
         password: cleanNew,
         mustChangePassword: false,
         isTemporaryPassword: false,
-      }));
+      };
+      setCurrentUser(updatedUser);
+      try {
+        sessionStorage.setItem('greenlife_auth_session', JSON.stringify({ userId: updatedUser.id, user: updatedUser, loggedAt: Date.now() }));
+      } catch {}
     }
 
-    logAuditEvent('PASSWORD_CHANGED', 'security', userId, `Password successfully updated for user ${targetUser.name}`);
+    logAuditEvent('PASSWORD_CHANGED', 'security', userId, `Password successfully updated and temporary credentials terminated for user ${targetUser?.name || userId}`);
+    showNotification('success', 'Your permanent password has been configured! Temporary credentials terminated.', 'Password Configured');
     return { success: true };
   };
 
@@ -2026,7 +2300,13 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     })
       .then(res => {
         if (res && res.id) {
-          setProducts(prev => prev.map(p => p.id === newProd.id ? mapProductFromBackend(res) : p));
+          const mapped = mapProductFromBackend(res);
+          const normName = (mapped.brandName || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+          setProducts(prev => {
+            // Remove local temporary ID or duplicate name entry and keep canonical backend product
+            const filtered = prev.filter(p => p.id !== newProd.id && p.id !== mapped.id && (p.brandName || '').toLowerCase().replace(/[^a-z0-9]/g, '') !== normName);
+            return [mapped, ...filtered];
+          });
         }
         showNotification('success', `Product ${prodData.brandName} saved to master catalogue database.`, 'Catalogue Updated');
       })
@@ -2098,6 +2378,48 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     setBatches(prev => [...batchesToAdd, ...prev]);
     setProducts(prev => [...newProducts, ...prev]);
 
+    // Asynchronously commit bulk products to PostgreSQL master database
+    (async () => {
+      let savedCount = 0;
+      for (const prod of newProducts) {
+        try {
+          const res = await api.createCatalogueProduct({
+            product_code: prod.sku,
+            barcode: prod.barcode,
+            brand_name: prod.brandName,
+            generic_name: prod.genericName,
+            dosage_form_name: prod.dosageForm || 'Tablet',
+            strength: prod.strength || 'Standard',
+            pack_box_multiplier: prod.packagingTiers?.find(t => t.tierType === 'PACK')?.multiplier || 1,
+            category_name: prod.categoryName || 'General Pharmaceuticals',
+            base_dispensing_unit: prod.baseUnit || 'Piece',
+            cost_price_base: prod.unitCost,
+            selling_price_base: prod.sellingPrice,
+            reorder_level_base: prod.reorderLevel,
+            maximum_stock_base: prod.maxStockLevel,
+            is_prescription_required: prod.isPrescriptionRequired,
+            storage_condition: prod.requiresColdChain ? 'REFRIGERATED_COLD_CHAIN' : 'ROOM_TEMPERATURE',
+            packaging_units: prod.packagingTiers?.map(t => ({
+              unit_label: t.unitName,
+              multiplier_to_base: t.multiplier,
+              tier_name: t.isBase ? 'BASE_UNIT' : (t.tierType === 'PACK' ? 'OUTER_BOX' : 'STRIP'),
+              wholesale_cost: t.costPrice,
+              retail_selling_price: t.sellingPrice,
+            }))
+          });
+          if (res && res.id) {
+            setProducts(prev => prev.map(p => p.id === prod.id ? mapProductFromBackend(res) : p));
+            savedCount++;
+          }
+        } catch (e: any) {
+          console.warn(`[BulkSync] Failed saving product ${prod.brandName}:`, e?.message);
+        }
+      }
+      if (savedCount > 0) {
+        showNotification('success', `Committed ${savedCount} medications permanently to master PostgreSQL database.`, 'Database Synced');
+      }
+    })();
+
     logAuditEvent(
       'BULK_PRODUCTS_IMPORTED',
       'catalogue',
@@ -2128,23 +2450,75 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     }
   };
 
-  const deleteProduct = (id: string) => {
-    const product = products.find(p => p.id === id);
-    setProducts(prev => prev.filter(p => p.id !== id));
-    // Also remove all associated batches and stock movements
-    setBatches(prev => prev.filter(b => b.productId !== id));
-    setStockMovements(prev => prev.filter(m => m.productId !== id));
-    logAuditEvent('PRODUCT_DELETED', 'catalogue', id, `Deleted medication formulation: ${product?.brandName || id}`);
+  const resolveBackendProductId = async (id: string, product?: Product): Promise<string | null> => {
+    if (id && !id.startsWith('prod_')) return id;
+    if (!product || operatingMode !== 'PRODUCTION') return null;
+    try {
+      const res: any = await api.getCatalogueProducts({ search: product.brandName });
+      const list = Array.isArray(res) ? res : (res?.results || []);
+      const match = list.find((p: any) =>
+        (product.sku && p.product_code === product.sku) ||
+        (p.brand_name || '').toLowerCase() === product.brandName.toLowerCase()
+      );
+      return match?.id ? String(match.id) : null;
+    } catch {
+      return null;
+    }
   };
 
-  const bulkDeleteProducts = (ids: string[]) => {
+  const deleteProduct = async (id: string) => {
+    const product = products.find(p => p.id === id);
+    setProducts(prev => prev.filter(p => p.id !== id));
+    setBatches(prev => prev.filter(b => b.productId !== id));
+    setStockMovements(prev => prev.filter(m => m.productId !== id));
+
+    const backendId = await resolveBackendProductId(id, product);
+    if (backendId) {
+      try {
+        await api.deleteCatalogueProduct(backendId);
+        logAuditEvent('PRODUCT_DELETED', 'catalogue', backendId, `Deleted medication formulation: ${product?.brandName || backendId}`);
+        if (operatingMode === 'PRODUCTION') {
+          await refreshLiveData();
+        }
+      } catch (err: any) {
+        showNotification('error', `Failed to delete product from database: ${err.message}`, 'Delete Failed');
+        if (operatingMode === 'PRODUCTION') {
+          await refreshLiveData();
+        }
+        throw err;
+      }
+    } else {
+      logAuditEvent('PRODUCT_DELETED', 'catalogue', id, `Deleted medication formulation: ${product?.brandName || id}`);
+    }
+  };
+
+  const bulkDeleteProducts = async (ids: string[]) => {
     const idSet = new Set(ids);
-    const deletedNames = products.filter(p => idSet.has(p.id)).map(p => p.brandName);
+    const targetProducts = products.filter(p => idSet.has(p.id));
+    const deletedNames = targetProducts.map(p => p.brandName);
     setProducts(prev => prev.filter(p => !idSet.has(p.id)));
-    // Also remove all associated batches and stock movements
     setBatches(prev => prev.filter(b => !idSet.has(b.productId)));
     setStockMovements(prev => prev.filter(m => !idSet.has(m.productId)));
-    logAuditEvent('PRODUCTS_BULK_DELETED', 'catalogue', `BULK-${Date.now()}`, `Bulk deleted ${ids.length} medication formulations: ${deletedNames.slice(0, 5).join(', ')}${deletedNames.length > 5 ? ` and ${deletedNames.length - 5} more` : ''}`);
+
+    const resolvedIds = (await Promise.all(
+      targetProducts.map(p => resolveBackendProductId(p.id, p))
+    )).filter((x): x is string => Boolean(x));
+
+    if (resolvedIds.length > 0) {
+      try {
+        await api.bulkDeleteCatalogueProducts(resolvedIds);
+        logAuditEvent('PRODUCTS_BULK_DELETED', 'catalogue', `BULK-${Date.now()}`, `Bulk deleted ${resolvedIds.length} medication formulations: ${deletedNames.slice(0, 5).join(', ')}${deletedNames.length > 5 ? ` and ${deletedNames.length - 5} more` : ''}`);
+        if (operatingMode === 'PRODUCTION') {
+          await refreshLiveData();
+        }
+      } catch (err: any) {
+        showNotification('error', `Failed to bulk delete products from database: ${err.message}`, 'Bulk Delete Failed');
+        if (operatingMode === 'PRODUCTION') {
+          await refreshLiveData();
+        }
+        throw err;
+      }
+    }
   };
 
   // Category Management
@@ -2155,6 +2529,18 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     };
     setCategories(prev => [...prev, newCat]);
     logAuditEvent('CATEGORY_CREATED', 'catalogue', newCat.id, `Created therapeutic category ${newCat.name}`);
+
+    api.createCategory({
+      name: newCat.name,
+      code: newCat.code,
+      description: newCat.description
+    }).then(res => {
+      if (res && res.id) {
+        setCategories(prev => prev.map(c => c.id === newCat.id ? { ...c, id: String(res.id) } : c));
+      }
+    }).catch(err => {
+      console.warn('[CategorySync] Error creating category in backend:', err?.message);
+    });
   };
 
   const updateCategory = (id: string, updates: Partial<Category>) => {
@@ -2252,7 +2638,75 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     }>,
     metadata?: { supplierId?: string; supplierName?: string; storageLocation?: string; deliveryNote?: string }
   ) => {
+    // ── PRODUCTION MODE: Backend-authoritative ──────────────────────────
+    // The backend creates all Products, Batches, StockBalances, and GRN records atomically.
+    // We only send the API call, then refreshLiveData() to get the single source of truth.
+    if (operatingMode === 'PRODUCTION') {
+      const grnPayload = {
+        supplier_id: metadata?.supplierId || '',
+        grn_number: grnNumber,
+        supplier_invoice_number: metadata?.deliveryNote || '',
+        lines: items.map(item => {
+          const prod = products.find(p => p.id === item.productId);
+          const resolvedName = item.productName || prod?.brandName || '';
+          return {
+            product_id: item.productId,
+            product_name: resolvedName,
+            brand_name: resolvedName,
+            selling_price: item.sellingPrice,
+            batch_number: item.batchNumber,
+            expiry_date: item.expDate,
+            quantity_received_base: item.qty,
+            unit_cost_base: item.unitCost,
+          };
+        })
+      };
+
+      // Optimistic: mark existing PO as COMPLETED immediately for instant UI feedback
+      setPurchaseOrders(prev => {
+        const exists = prev.some(p => p.poNumber === grnNumber || p.id === grnNumber);
+        if (exists) {
+          return prev.map(p => {
+            if (p.poNumber === grnNumber || p.id === grnNumber) {
+              return { ...p, status: 'COMPLETED', approvalStatus: 'APPROVED' };
+            }
+            return p;
+          });
+        }
+        return prev;
+      });
+
+      api.createGoodsReceiptNote(grnPayload)
+        .then(async () => {
+          showNotification('success', `Stock received and recorded under GRN ${grnNumber}.`, 'Goods Receipt Verified');
+          logAuditEvent('STOCK_RECEIVED', 'inventory', grnNumber, `Received ${items.length} product batches via GRN`);
+          // Refresh ALL live data from backend — single source of truth
+          await refreshLiveData();
+        })
+        .catch(err => {
+          showNotification('error', `Failed to persist GRN ${grnNumber} to database: ${err.message}`, 'Database Error');
+          addSystemLog({ module: 'procurement', level: 'ERROR', action: 'GRN_PERSIST_FAILED', details: `GRN ${grnNumber}: ${err.message}` });
+        });
+      return;
+    }
+
+    // ── DEMO MODE: local state management (no backend) ──────────────────
     items.forEach(item => {
+      // DEDUP GUARD: check if a batch with same batchNumber + productId already exists
+      const alreadyExists = batches.some(
+        b => b.batchNumber === item.batchNumber &&
+             (b.productId === item.productId || (item.productName && b.productName?.toLowerCase() === item.productName.toLowerCase()))
+      );
+      if (alreadyExists) {
+        setBatches(prev => prev.map(b =>
+          b.batchNumber === item.batchNumber &&
+          (b.productId === item.productId || (item.productName && b.productName?.toLowerCase() === item.productName.toLowerCase()))
+            ? { ...b, sellingPrice: item.sellingPrice || b.sellingPrice, unitCost: item.unitCost || b.unitCost, costPrice: item.unitCost || b.costPrice }
+            : b
+        ));
+        return;
+      }
+
       const prod = products.find(p => p.id === item.productId);
       const newBatch: Batch = {
         id: `batch_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
@@ -2279,7 +2733,6 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
       
       setBatches(prev => [newBatch, ...prev]);
 
-      // Add immutable movement
       const mov: StockMovement = {
         id: `mov_${Date.now()}`,
         timestamp: new Date().toISOString().replace('T', ' ').substring(0, 19),
@@ -2297,25 +2750,35 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
       };
       setStockMovements(prev => [mov, ...prev]);
 
-      // Update product quantity and baseline shelf pricing if permitted
-      setProducts(prev => prev.map(p => {
-        if (p.id !== item.productId) return p;
+      // Update product quantity — never create a phantom product in DEMO mode either
+      setProducts(prev => {
+        const idx = prev.findIndex(p => p.id === item.productId || (item.productName && p.brandName.toLowerCase() === item.productName.toLowerCase()));
         const shouldUpdateMaster = item.updateMasterSellingPrice !== false;
-        return {
-          ...p,
-          totalQuantity: p.totalQuantity + item.qty,
-          availableQuantity: p.availableQuantity + item.qty,
-          unitCost: shouldUpdateMaster ? item.unitCost : p.unitCost,
-          sellingPrice: shouldUpdateMaster ? item.sellingPrice : p.sellingPrice,
-          packagingTiers: shouldUpdateMaster && item.packagingTiers ? item.packagingTiers : p.packagingTiers,
-          status: 'IN_STOCK'
-        };
-      }));
+        if (idx >= 0) {
+          const p = prev[idx];
+          const newTotal = (p.totalQuantity || 0) + item.qty;
+          const newAvail = (p.availableQuantity || 0) + item.qty;
+          const copy = [...prev];
+          copy[idx] = {
+            ...p,
+            totalQuantity: newTotal,
+            availableQuantity: newAvail,
+            stockOnHand: newTotal,
+            unitCost: shouldUpdateMaster ? item.unitCost : p.unitCost,
+            sellingPrice: shouldUpdateMaster ? item.sellingPrice : p.sellingPrice,
+            packagingTiers: shouldUpdateMaster && item.packagingTiers ? item.packagingTiers : p.packagingTiers,
+            status: newAvail > 0 ? 'IN_STOCK' : 'OUT_OF_STOCK'
+          };
+          return copy;
+        }
+        // Product not found locally — do NOT create a phantom. Backend handles product creation.
+        return prev;
+      });
     });
 
     logAuditEvent('STOCK_RECEIVED', 'inventory', grnNumber, `Received ${items.length} product batches via GRN`);
 
-    // Record purchase order representation so it immediately displays in the Purchases table list
+    // In DEMO mode, still create a local PO representation for the purchases list
     const totalOrderCost = items.reduce((sum, it) => sum + (it.qty * it.unitCost), 0);
     const newCompletedPO: PurchaseOrder = {
       id: `po_rcv_${Date.now()}`,
@@ -2336,55 +2799,293 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
         totalCost: it.qty * it.unitCost
       }))
     };
-    setPurchaseOrders(prev => [newCompletedPO, ...prev]);
-
-    // Dispatch GRN to backend API
-    const grnPayload = {
-      supplier_id: metadata?.supplierId || '',
-      grn_number: grnNumber,
-      supplier_invoice_number: metadata?.deliveryNote || '',
-      lines: items.map(item => {
-        const prod = products.find(p => p.id === item.productId);
-        const resolvedName = item.productName || prod?.brandName || '';
-        return {
-          product_id: item.productId,
-          product_name: resolvedName,
-          brand_name: resolvedName,
-          selling_price: item.sellingPrice,
-          batch_number: item.batchNumber,
-          expiry_date: item.expDate,
-          quantity_received_base: item.qty,
-          unit_cost_base: item.unitCost,
-        };
-      })
-    };
-
-    api.createGoodsReceiptNote(grnPayload)
-      .then(() => {
-        showNotification('success', `Stock received and recorded under GRN ${grnNumber}.`, 'Goods Receipt Verified');
-        api.getBatches().then(res => {
-          const bList = Array.isArray(res) ? res : (res?.results || []);
-          if (bList.length > 0) setBatches(bList.map((b: any) => mapBatchFromBackend(b)));
-        }).catch(() => {});
-        // Also refresh live purchases so backend IDs sync cleanly
-        api.getGoodsReceiptNotes().then(grnsRes => {
-          const gList = Array.isArray(grnsRes) ? grnsRes : (grnsRes?.results || []);
-          if (gList.length > 0) {
-            setPurchaseOrders(prev => {
-              const mappedGRNs = gList.map(mapGoodsReceiptToPurchaseOrder);
-              const existingMap = new Map(prev.map(p => [p.poNumber, p]));
-              mappedGRNs.forEach((mg: any) => existingMap.set(mg.poNumber, mg));
-              return Array.from(existingMap.values()).sort((a, b) => 
-                new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-              );
-            });
+    setPurchaseOrders(prev => {
+      const exists = prev.some(p => p.poNumber === grnNumber || p.id === grnNumber);
+      if (exists) {
+        return prev.map(p => {
+          if (p.poNumber === grnNumber || p.id === grnNumber) {
+            return { ...p, status: 'COMPLETED', approvalStatus: 'APPROVED' };
           }
-        }).catch(() => {});
-      })
-      .catch(err => {
-        showNotification('error', `Failed to persist GRN ${grnNumber} to database: ${err.message}`, 'Database Error');
-        addSystemLog({ module: 'procurement', level: 'ERROR', action: 'GRN_PERSIST_FAILED', details: `GRN ${grnNumber}: ${err.message}` });
+          return p;
+        });
+      }
+      return [newCompletedPO, ...prev];
+    });
+  };
+
+  const approvePurchaseOrder = async (poId: string) => {
+    const po = purchaseOrders.find(p => p.id === poId || p.poNumber === poId);
+    if (!po) return;
+
+    // ── IDEMPOTENCY GUARD ──────────────────────────────────────────────
+    if (po.status === 'COMPLETED' || po.status === 'APPROVED' || po.approvalStatus === 'APPROVED') {
+      showNotification('info',
+        `Invoice ${po.poNumber} is already approved. Stock was previously received into inventory.`,
+        'Already Approved'
+      );
+      return;
+    }
+    // ───────────────────────────────────────────────────────────────────
+
+    // Optimistic UI: mark as COMPLETED immediately
+    setPurchaseOrders(prev => prev.map(p => {
+      if (p.id === po.id || p.poNumber === po.poNumber) {
+        return { ...p, status: 'COMPLETED', approvalStatus: 'APPROVED' };
+      }
+      return p;
+    }));
+
+    if (operatingMode === 'PRODUCTION') {
+      // Backend-authoritative: the approve endpoint creates GRN + batches + stock atomically.
+      // Do NOT call receiveStock() — that would double-post.
+      try {
+        await api.approvePurchaseOrder(po.id);
+        // Refresh all data from backend — single source of truth
+        await refreshLiveData();
+        logAuditEvent('PO_APPROVED', 'procurement', po.poNumber, `Purchase Order ${po.poNumber} authorized and received into active stock`);
+        showNotification('success', `Purchase Order ${po.poNumber} approved! Physical batches posted to inventory & POS for sale.`, 'PO Approved & Received');
+      } catch (err: any) {
+        addSystemLog({ module: 'procurement', level: 'WARN', action: 'PO_APPROVE_API', details: err.message });
+        // Revert optimistic update on failure
+        setPurchaseOrders(prev => prev.map(p => {
+          if (p.id === po.id || p.poNumber === po.poNumber) {
+            return { ...p, status: 'SUBMITTED', approvalStatus: undefined };
+          }
+          return p;
+        }));
+        showNotification('error', `Failed to approve PO ${po.poNumber}: ${err.message}`, 'Approval Error');
+      }
+    } else {
+      // DEMO mode: use local receiveStock
+      const itemsToReceive = po.items.map(it => {
+        const prod = products.find(p => p.id === it.productId || (it.productName && p.brandName.toLowerCase() === it.productName.toLowerCase()));
+        return {
+          productId: it.productId,
+          productName: it.productName,
+          batchNumber: it.batchNumber || `BAT-${po.poNumber.slice(-4)}`,
+          mfgDate: new Date().toISOString().slice(0, 10),
+          expDate: it.expiryDate || new Date(Date.now() + 730 * 86400000).toISOString().slice(0, 10),
+          qty: it.orderedQty,
+          unitCost: it.unitCost,
+          sellingPrice: it.sellingPrice || prod?.sellingPrice || Number((it.unitCost * 1.35).toFixed(2)),
+          packagingTiers: it.packagingTiers || prod?.packagingTiers
+        };
       });
+
+      receiveStock(po.poNumber, itemsToReceive, {
+        supplierId: po.supplierId,
+        supplierName: po.supplierName,
+        deliveryNote: `PO Approval Inward Delivery (${po.poNumber})`
+      });
+
+      logAuditEvent('PO_APPROVED', 'procurement', po.poNumber, `Purchase Order ${po.poNumber} authorized and received into active stock`);
+      showNotification('success', `Purchase Order ${po.poNumber} approved! Physical batches posted to inventory & POS for sale.`, 'PO Approved & Received');
+    }
+  };
+
+  const deletePurchaseOrder = async (poId: string) => {
+    const target = purchaseOrders.find(p => p.id === poId || p.poNumber === poId);
+    if (!target) return;
+
+    const isApprovedOrCompleted = target.status === 'COMPLETED' || target.status === 'APPROVED' || target.status === 'PARTIALLY_RECEIVED';
+
+    if (isApprovedOrCompleted) {
+      // Find all batches received under this PO / GRN
+      const linkedBatches = batches.filter(b => b.grnNumber === target.poNumber || b.grnNumber === target.id);
+
+      // Deduct stock from products for each linked batch
+      linkedBatches.forEach(b => {
+        setProducts(prev => prev.map(p => {
+          if (p.id === b.productId || (b.productName && p.brandName.toLowerCase() === b.productName.toLowerCase())) {
+            const deduct = b.availableQuantity ?? b.quantityOnHand ?? 0;
+            const newTotal = Math.max(0, (p.totalQuantity || 0) - deduct);
+            const newAvail = Math.max(0, (p.availableQuantity || 0) - deduct);
+            return {
+              ...p,
+              totalQuantity: newTotal,
+              availableQuantity: newAvail,
+              stockOnHand: newTotal,
+              status: newAvail === 0 ? 'OUT_OF_STOCK' : newAvail <= (p.reorderLevel || 50) ? 'LOW_STOCK' : 'IN_STOCK'
+            };
+          }
+          return p;
+        }));
+      });
+
+      // Mark linked batches as ARCHIVED
+      setBatches(prev => prev.map(b => {
+        if (b.grnNumber === target.poNumber || b.grnNumber === target.id) {
+          return {
+            ...b,
+            status: 'ARCHIVED',
+            archivedAt: new Date().toISOString(),
+            archivedReason: `Removed due to deletion of invoice ${target.poNumber}`
+          };
+        }
+        return b;
+      }));
+
+      // Mark PO as ARCHIVED
+      setPurchaseOrders(prev => prev.map(p => {
+        if (p.id === target.id || p.poNumber === target.poNumber) {
+          return {
+            ...p,
+            status: 'ARCHIVED',
+            archivedAt: new Date().toISOString(),
+            archivedReason: 'Deleted by user'
+          };
+        }
+        return p;
+      }));
+    } else {
+      // Unapproved / Draft / Submitted: directly remove from active list
+      setPurchaseOrders(prev => prev.filter(p => p.id !== target.id && p.poNumber !== target.poNumber));
+    }
+
+    // Call backend API and surface any real persistence failure instead of swallowing errors
+    let backendTargetId = target.id;
+    if (backendTargetId.startsWith('po_') && operatingMode === 'PRODUCTION') {
+      try {
+        const [posRes, grnsRes]: [any, any] = await Promise.all([
+          api.getPurchaseOrders(false).catch(() => []),
+          api.getGoodsReceiptNotes(false).catch(() => [])
+        ]);
+        const poList = Array.isArray(posRes) ? posRes : (posRes?.results || []);
+        const grnList = Array.isArray(grnsRes) ? grnsRes : (grnsRes?.results || []);
+        const matchedPo = poList.find((p: any) => (p.po_number || '').toUpperCase() === target.poNumber.toUpperCase());
+        const matchedGrn = grnList.find((g: any) => (g.grn_number || '').toUpperCase() === target.poNumber.toUpperCase());
+        if (matchedPo?.id) backendTargetId = String(matchedPo.id);
+        else if (matchedGrn?.id) backendTargetId = String(matchedGrn.id);
+      } catch {}
+    }
+
+    let deleteError: any = null;
+    if (backendTargetId && !backendTargetId.startsWith('po_')) {
+      try {
+        await api.deletePurchaseOrder(backendTargetId);
+      } catch (poErr: any) {
+        try {
+          await api.deleteGoodsReceiptNote(backendTargetId);
+        } catch (grnErr: any) {
+          deleteError = grnErr || poErr;
+        }
+      }
+    }
+
+    if (deleteError) {
+      showNotification('error', `Failed to delete invoice ${target.poNumber} from database: ${deleteError.message || 'Server error'}`, 'Delete Failed');
+      if (operatingMode === 'PRODUCTION') {
+        await refreshLiveData();
+      }
+      throw deleteError;
+    }
+
+    logAuditEvent('PO_DELETED', 'procurement', target.poNumber, `Deleted invoice ${target.poNumber}${isApprovedOrCompleted ? ' and reversed received stock' : ''}`);
+    showNotification('info', `Invoice ${target.poNumber} deleted${isApprovedOrCompleted ? ' and stock removed from shelves / POS.' : '.'}`, 'Invoice Removed');
+
+    if (operatingMode === 'PRODUCTION') {
+      await refreshLiveData();
+    }
+  };
+
+  const restorePurchaseOrder = async (poId: string) => {
+    const target = purchaseOrders.find(p => p.id === poId || p.poNumber === poId);
+    if (!target) return;
+
+    // Reactivate PO
+    setPurchaseOrders(prev => prev.map(p => {
+      if (p.id === target.id || p.poNumber === target.poNumber) {
+        return {
+          ...p,
+          status: 'COMPLETED',
+          archivedAt: undefined,
+          archivedReason: undefined
+        };
+      }
+      return p;
+    }));
+
+    // Reactivate linked batches and restore product stock
+    const linkedBatches = batches.filter(b => b.grnNumber === target.poNumber || b.grnNumber === target.id);
+    linkedBatches.forEach(b => {
+      setProducts(prev => prev.map(p => {
+        if (p.id === b.productId || (b.productName && p.brandName.toLowerCase() === b.productName.toLowerCase())) {
+          const restoreQty = b.initialStock || b.quantityOnHand || 0;
+          const newTotal = (p.totalQuantity || 0) + restoreQty;
+          const newAvail = (p.availableQuantity || 0) + restoreQty;
+          return {
+            ...p,
+            totalQuantity: newTotal,
+            availableQuantity: newAvail,
+            stockOnHand: newTotal,
+            status: 'IN_STOCK'
+          };
+        }
+        return p;
+      }));
+    });
+
+    setBatches(prev => prev.map(b => {
+      if (b.grnNumber === target.poNumber || b.grnNumber === target.id) {
+        return {
+          ...b,
+          status: 'ACTIVE',
+          archivedAt: undefined,
+          archivedReason: undefined
+        };
+      }
+      return b;
+    }));
+
+    logAuditEvent('PO_RESTORED', 'procurement', target.poNumber, `Restored invoice ${target.poNumber} and reinstated received stock`);
+    showNotification('success', `Invoice ${target.poNumber} and all its product batches have been restored to active stock!`, 'Invoice Restored');
+
+    try {
+      await api.restorePurchaseOrder(target.id);
+    } catch {
+      try {
+        await api.restoreGoodsReceiptNote(target.id);
+      } catch {}
+    }
+
+    if (operatingMode === 'PRODUCTION') {
+      await refreshLiveData();
+    }
+  };
+
+  const cleanupDuplicates = async () => {
+    try {
+      const res = await api.cleanupDuplicates();
+      showNotification('success', res.message || 'Duplicate invoices cleaned up and stock restored.', 'Clean-up Complete');
+      // Reload batches, products, and purchases from backend
+      const [posRes, grnsRes, batchesRes, prodsRes, balRes] = await Promise.all([
+        api.getPurchaseOrders().catch(() => []),
+        api.getGoodsReceiptNotes().catch(() => []),
+        api.getBatches().catch(() => []),
+        api.getCatalogueProducts().catch(() => []),
+        api.getStockBalances().catch(() => [])
+      ]);
+      const poList = Array.isArray(posRes) ? posRes : (posRes?.results || []);
+      const grnList = Array.isArray(grnsRes) ? grnsRes : (grnsRes?.results || []);
+      const mappedPOs = poList.map(mapPurchaseOrderFromBackend);
+      const existingPONumbers = new Set(mappedPOs.map((p: any) => p.poNumber));
+      const standaloneGRNs = grnList
+        .filter((g: any) => !existingPONumbers.has(g.grn_number))
+        .map(mapGoodsReceiptToPurchaseOrder);
+      setProdPurchaseOrders([...standaloneGRNs, ...mappedPOs]);
+
+      const bList = Array.isArray(batchesRes) ? batchesRes : (batchesRes?.results || []);
+      if (bList.length > 0) setBatches(bList.map((b: any) => mapBatchFromBackend(b)));
+
+      const pList = Array.isArray(prodsRes) ? prodsRes : (prodsRes?.results || []);
+      const balances = Array.isArray(balRes) ? balRes : (balRes?.results || []);
+      if (pList.length > 0) setProducts(pList.map((p: any) => mapProductFromBackend(p, balances)));
+
+      return res;
+    } catch (err: any) {
+      showNotification('error', `Failed to clean duplicates: ${err.message}`, 'Clean-up Error');
+      throw err;
+    }
   };
 
   const updateBatch = (batchId: string, updates: Partial<Batch>) => {
@@ -2429,8 +3130,17 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     };
     setStockMovements(prev => [mov, ...prev]);
 
-    setBatches(prev => prev.filter(b => b.id !== batchId));
-    logAuditEvent('BATCH_DELETED', 'inventory', target.batchNumber, `Batch ${target.batchNumber} permanently removed`);
+    setBatches(prev => prev.map(b => b.id === batchId ? {
+      ...b,
+      status: 'ARCHIVED',
+      availableQuantity: 0,
+      archivedAt: new Date().toISOString(),
+      archivedReason: 'Deleted by user'
+    } : b));
+    logAuditEvent('BATCH_ARCHIVED', 'inventory', target.batchNumber, `Batch ${target.batchNumber} moved to archive vault and stock deducted`);
+    try {
+      api.deleteBatch(target.id);
+    } catch {}
   };
 
   const deleteBatchGroup = (batchNumber: string) => {
@@ -2470,8 +3180,17 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
       setStockMovements(prev => [mov, ...prev]);
     });
 
-    setBatches(prev => prev.filter(b => b.batchNumber !== batchNumber));
-    logAuditEvent('BATCH_GROUP_DELETED', 'inventory', batchNumber, `Batch ${batchNumber} (${targets.length} products) deleted`);
+    setBatches(prev => prev.map(b => b.batchNumber === batchNumber ? {
+      ...b,
+      status: 'ARCHIVED',
+      availableQuantity: 0,
+      archivedAt: new Date().toISOString(),
+      archivedReason: 'Deleted batch group'
+    } : b));
+    logAuditEvent('BATCH_GROUP_ARCHIVED', 'inventory', batchNumber, `Batch group ${batchNumber} (${targets.length} products) moved to archive vault and stock deducted`);
+    targets.forEach(t => {
+      try { api.deleteBatch(t.id); } catch {}
+    });
   };
 
   const updateBatchGroup = (
@@ -2719,13 +3438,26 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
     setBatches(prev => prev.map(b => b.id === batchId ? { 
       ...b, 
       status: 'ACTIVE', 
-      availableQuantity: restoreQty 
+      availableQuantity: restoreQty,
+      quantityOnHand: restoreQty,
+      archivedAt: undefined,
+      archivedReason: undefined
     } : b));
 
-    setProducts(prev => prev.map(p => p.id === target.productId ? {
-      ...p,
-      availableQuantity: p.availableQuantity + restoreQty
-    } : p));
+    setProducts(prev => prev.map(p => {
+      if (p.id === target.productId || (target.productName && p.brandName.toLowerCase() === target.productName.toLowerCase())) {
+        const newTotal = (p.totalQuantity || 0) + restoreQty;
+        const newAvail = (p.availableQuantity || 0) + restoreQty;
+        return {
+          ...p,
+          totalQuantity: newTotal,
+          availableQuantity: newAvail,
+          stockOnHand: newTotal,
+          status: 'IN_STOCK'
+        };
+      }
+      return p;
+    }));
 
     const mov: StockMovement = {
       id: `mov_${Date.now()}`,
@@ -3667,39 +4399,142 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
       return po;
     }));
 
+    const targetPO = purchaseOrders.find(p => p.id === poId || p.poNumber === poId);
+    const isApprovedPO = targetPO && (targetPO.status === 'COMPLETED' || targetPO.status === 'APPROVED' || targetPO.approvalStatus === 'APPROVED');
+
+    // ── STOCK REVERSAL FOR REMOVED LINES ON APPROVED INVOICES ──
+    if (updates.items && targetPO && isApprovedPO) {
+      const survivingIds = new Set(updates.items.map(it => it.productId).filter(Boolean));
+      const survivingNames = new Set(updates.items.map(it => it.productName?.toLowerCase().trim()).filter(Boolean));
+      
+      const removedItems = (targetPO.items || []).filter(orig => 
+        !survivingIds.has(orig.productId) && 
+        (!orig.productName || !survivingNames.has(orig.productName.toLowerCase().trim()))
+      );
+
+      if (removedItems.length > 0) {
+        removedItems.forEach(rem => {
+          const remQty = rem.receivedQty !== undefined ? rem.receivedQty : rem.orderedQty;
+
+          // Deduct from batch
+          setBatches(prev => prev.map(b => {
+            const isLinkedBatch = b.grnNumber === poId || b.grnNumber === targetPO.poNumber;
+            if (isLinkedBatch && (b.productId === rem.productId || (rem.productName && b.productName?.toLowerCase() === rem.productName.toLowerCase()))) {
+              const currentQty = b.quantityOnHand ?? 0;
+              const newQty = Math.max(0, currentQty - remQty);
+              const newAvail = Math.max(0, (b.availableQuantity ?? currentQty) - remQty);
+              return {
+                ...b,
+                quantityOnHand: newQty,
+                availableQuantity: newAvail,
+                remainingStock: newAvail,
+                status: newAvail <= 0 ? 'ARCHIVED' : b.status
+              };
+            }
+            return b;
+          }));
+
+          // Deduct from product
+          setProducts(prev => prev.map(p => {
+            if (p.id === rem.productId || (rem.productName && p.brandName.toLowerCase() === rem.productName.toLowerCase())) {
+              const newTotal = Math.max(0, (p.totalQuantity || 0) - remQty);
+              const newAvail = Math.max(0, (p.availableQuantity || 0) - remQty);
+              return {
+                ...p,
+                totalQuantity: newTotal,
+                availableQuantity: newAvail,
+                stockOnHand: newTotal,
+                status: newAvail > 0 ? 'IN_STOCK' : 'OUT_OF_STOCK'
+              };
+            }
+            return p;
+          }));
+        });
+      }
+    }
+
     // If items were updated, also synchronize active batches and product shelf prices
     if (updates.items && updates.items.length > 0) {
       updates.items.forEach((it: any) => {
-        // Update batch prices if batch matches
+        const newQty = it.receivedQty !== undefined ? it.receivedQty : it.orderedQty;
+
+        // Update batch prices and adjust stock if this was an approved purchase
         setBatches(prev => prev.map(b => {
-          if (b.grnNumber === poId || b.productId === it.productId) {
+          const isLinkedBatch = b.grnNumber === poId || (targetPO && b.grnNumber === targetPO.poNumber);
+          if (isLinkedBatch && (b.productId === it.productId || (it.productName && b.productName?.toLowerCase() === it.productName.toLowerCase()))) {
+            const currentQty = b.quantityOnHand ?? 0;
+            const delta = isApprovedPO && newQty !== undefined ? (newQty - currentQty) : 0;
+            const updatedQty = Math.max(0, currentQty + delta);
+            const updatedAvail = Math.max(0, (b.availableQuantity ?? currentQty) + delta);
+
             return {
               ...b,
               unitCost: it.unitCost,
               costPrice: it.unitCost,
               sellingPrice: it.sellingPrice || b.sellingPrice,
               batchNumber: it.batchNumber || b.batchNumber,
-              expiryDate: it.expiryDate || b.expiryDate
+              expiryDate: it.expiryDate || b.expiryDate,
+              quantityOnHand: updatedQty,
+              availableQuantity: updatedAvail,
+              remainingStock: updatedAvail
             };
           }
           return b;
         }));
 
-        // Update product catalogue shelf prices if requested
-        if (updates.updateMasterSellingPrice !== false) {
-          setProducts(prev => prev.map(p => {
-            if (p.id === it.productId) {
-              return {
-                ...p,
-                unitCost: it.unitCost,
-                sellingPrice: it.sellingPrice || p.sellingPrice,
-                packagingTiers: it.packagingTiers || p.packagingTiers
-              };
-            }
-            return p;
-          }));
-        }
+        // Update product catalogue shelf prices and delta stock if requested
+        setProducts(prev => prev.map(p => {
+          if (p.id === it.productId || (it.productName && p.brandName.toLowerCase() === it.productName.toLowerCase())) {
+            const existingBatch = batches.find(b => 
+              (b.grnNumber === poId || (targetPO && b.grnNumber === targetPO.poNumber)) &&
+              (b.productId === p.id || (p.brandName && b.productName?.toLowerCase() === p.brandName.toLowerCase()))
+            );
+            const currentBatchQty = existingBatch ? (existingBatch.quantityOnHand ?? 0) : 0;
+            const delta = isApprovedPO && newQty !== undefined && existingBatch ? (newQty - currentBatchQty) : 0;
+            const newTotal = Math.max(0, (p.totalQuantity || 0) + delta);
+            const newAvail = Math.max(0, (p.availableQuantity || 0) + delta);
+
+            return {
+              ...p,
+              totalQuantity: newTotal,
+              availableQuantity: newAvail,
+              stockOnHand: newTotal,
+              unitCost: updates.updateMasterSellingPrice !== false ? it.unitCost : p.unitCost,
+              sellingPrice: updates.updateMasterSellingPrice !== false ? (it.sellingPrice || p.sellingPrice) : p.sellingPrice,
+              packagingTiers: updates.updateMasterSellingPrice !== false && it.packagingTiers ? it.packagingTiers : p.packagingTiers,
+              status: newAvail > 0 ? 'IN_STOCK' : 'OUT_OF_STOCK'
+            };
+          }
+          return p;
+        }));
       });
+    }
+
+    if (operatingMode === 'PRODUCTION') {
+      const payload: any = {};
+      if (updates.supplierId) payload.supplier_id = updates.supplierId;
+      // Do NOT send status on edit — backend preserves existing status (APPROVED/COMPLETED or SUBMITTED/PENDING)
+      if (updates.items && updates.items.length > 0) {
+        payload.lines = updates.items.map(it => ({
+          product_id: it.productId,
+          product_name: it.productName,
+          quantity_ordered_base: it.orderedQty,
+          quantity_received_base: it.receivedQty !== undefined ? it.receivedQty : it.orderedQty,
+          unit_cost_base: it.unitCost,
+          selling_price: it.sellingPrice,
+          batch_number: it.batchNumber,
+          expiry_date: it.expiryDate,
+        }));
+      }
+      api.updatePurchaseOrder(poId, payload)
+        .then(() => refreshLiveData())
+        .catch(err => {
+          api.updateGoodsReceiptNote(poId, payload)
+            .then(() => refreshLiveData())
+            .catch(grnErr => {
+              addSystemLog({ component: 'procurement', level: 'WARN', message: `UPDATE_PO_API: ${err.message}; GRN_API: ${grnErr.message}` });
+            });
+        });
     }
 
     logAuditEvent('PO_UPDATED', 'procurement', poId, `Updated purchase record ${updates.poNumber || poId}`);
@@ -3850,6 +4685,10 @@ export const PharmacyProvider: React.FC<{ children: ReactNode }> = ({ children }
       deleteExpense,
       addPurchaseOrder,
       updatePurchaseOrder,
+      approvePurchaseOrder,
+      deletePurchaseOrder,
+      restorePurchaseOrder,
+      cleanupDuplicates,
       approveRequest,
       rejectRequest,
       addCustomRole,

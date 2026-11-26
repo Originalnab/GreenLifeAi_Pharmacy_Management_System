@@ -1,12 +1,15 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>GreenLife AI - Starting Dispensary Suite...</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap"
+    rel="stylesheet">
   <style>
     * {
       box-sizing: border-box;
@@ -14,6 +17,7 @@
       padding: 0;
       user-select: none;
     }
+
     body {
       background: #020617;
       color: #f8fafc;
@@ -25,6 +29,7 @@
       overflow: hidden;
       padding: 20px;
     }
+
     .splash-card {
       width: 520px;
       background: rgba(15, 23, 42, 0.85);
@@ -36,6 +41,7 @@
       position: relative;
       text-align: center;
     }
+
     .glow-1 {
       position: absolute;
       top: -60px;
@@ -47,6 +53,7 @@
       filter: blur(50px);
       pointer-events: none;
     }
+
     .glow-2 {
       position: absolute;
       bottom: -60px;
@@ -58,6 +65,7 @@
       filter: blur(50px);
       pointer-events: none;
     }
+
     .brand-logo {
       width: 64px;
       height: 64px;
@@ -75,23 +83,28 @@
       cursor: pointer;
       transition: transform 0.2s ease;
     }
+
     .brand-logo:hover {
       transform: scale(1.05);
     }
+
     h1 {
       font-size: 22px;
       font-weight: 800;
       letter-spacing: -0.5px;
       margin-bottom: 4px;
     }
+
     h1 span.ai {
       color: #34d399;
     }
+
     .subtitle {
       font-size: 12px;
       color: #94a3b8;
       margin-bottom: 28px;
     }
+
     .badge {
       display: inline-block;
       font-size: 10px;
@@ -106,6 +119,7 @@
       vertical-align: middle;
       cursor: pointer;
     }
+
     .progress-container {
       background: #0f172a;
       border: 1px solid #1e293b;
@@ -114,6 +128,7 @@
       margin-bottom: 14px;
       box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.4);
     }
+
     .progress-bar {
       height: 10px;
       width: 8%;
@@ -122,6 +137,7 @@
       transition: width 0.4s cubic-bezier(0.4, 0, 0.2, 1);
       box-shadow: 0 0 12px rgba(16, 185, 129, 0.5);
     }
+
     .status-text {
       font-size: 12px;
       font-weight: 500;
@@ -131,6 +147,7 @@
       justify-content: space-between;
       min-height: 18px;
     }
+
     .spinner {
       display: inline-block;
       width: 10px;
@@ -141,14 +158,19 @@
       animation: spin 0.8s linear infinite;
       margin-right: 8px;
     }
+
     @keyframes spin {
-      to { transform: rotate(360deg); }
+      to {
+        transform: rotate(360deg);
+      }
     }
+
     .pct {
       font-family: 'JetBrains Mono', monospace;
       color: #64748b;
       font-size: 11px;
     }
+
     .footer-note {
       margin-top: 24px;
       font-size: 10px;
@@ -161,13 +183,14 @@
     }
   </style>
 </head>
+
 <body>
   <div class="splash-card">
     <div class="glow-1"></div>
     <div class="glow-2"></div>
 
     <div class="brand-logo" id="logoBtn" title="GreenLife AI (Click 3x for Admin Console)">G+</div>
-    
+
     <h1>GreenLife <span class="ai">AI</span> <span class="badge" id="badgeBtn">v2.4</span></h1>
     <p class="subtitle">Clinical Pharmacy & Dispensary Management Suite</p>
 
@@ -245,7 +268,7 @@
       updateProgress(100, 'System Online! Opening Dispensary Portal...');
       spinner.style.display = 'none';
       setTimeout(() => {
-        window.location.href = 'http://localhost';
+        window.location.href = 'http://localhost/?v=' + Date.now();
       }, 600);
     }
 
@@ -267,4 +290,5 @@
     document.getElementById('badgeBtn').addEventListener('click', registerAdminClick);
   </script>
 </body>
+
 </html>

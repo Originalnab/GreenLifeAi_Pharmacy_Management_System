@@ -112,7 +112,7 @@ export const TopBar: React.FC = () => {
           <div className="hidden sm:block">
             <div className="flex items-center space-x-1.5">
               <span className="font-extrabold text-slate-900 dark:text-white tracking-tight text-base">Greenlife<span className="text-brand-600 dark:text-brand-400">AI</span></span>
-              <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-brand-100 dark:bg-brand-900/50 text-brand-700 dark:text-brand-300 rounded">v1.0-rc</span>
+              <span className="px-1.5 py-0.5 text-[10px] font-semibold bg-brand-100 dark:bg-brand-900/50 text-brand-700 dark:text-brand-300 rounded">v2026.11.26</span>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 font-medium">Pharmacy Management System</p>
           </div>
@@ -162,9 +162,12 @@ export const TopBar: React.FC = () => {
       {/* Right: Service Status, Shift, Role Switcher, Currency, Dark Mode, Profile */}
       <div className="flex items-center space-x-2 md:space-x-3">
         {/* Local Services Online Pill */}
-        <div className="hidden xl:flex items-center space-x-1.5 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 px-2.5 py-1 rounded-full text-[11px] font-medium border border-emerald-200 dark:border-emerald-800/60">
+        <div 
+          className="hidden md:flex items-center space-x-1.5 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-300 px-2.5 py-1 rounded-full text-[11px] font-bold border border-emerald-200 dark:border-emerald-800/60 shadow-sm"
+          title="Direct connection active: PostgreSQL 16 on port 5434. All transactions and catalogue modifications are permanently stored on disk."
+        >
           <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-          <span>Local Stack: Ready (PostgreSQL 16)</span>
+          <span>PostgreSQL 16 (Live DB)</span>
         </div>
 
         {/* Active Shift Indicator */}
@@ -353,23 +356,23 @@ export const TopBar: React.FC = () => {
             className="flex items-center space-x-2 p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 transition text-left cursor-pointer"
             title="User Account & Session Controls"
           >
-            {currentUser.avatarUrl ? (
+            {currentUser?.avatarUrl ? (
               <img
                 src={currentUser.avatarUrl}
-                alt={currentUser.name}
+                alt={currentUser?.name || 'User'}
                 className="w-8 h-8 rounded-full object-cover shadow-sm shrink-0 border border-slate-200 dark:border-slate-700"
               />
             ) : (
               <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-brand-600 to-clinical-500 text-white flex items-center justify-center font-bold text-xs shadow-sm shrink-0">
-                {currentUser.name.split(' ').map(n => n[0]).join('').slice(0, 2)}
+                {(currentUser?.name || 'User').split(' ').filter(Boolean).map(n => n[0]).join('').slice(0, 2).toUpperCase()}
               </div>
             )}
             <div className="hidden lg:block text-left">
               <div className="flex items-center space-x-1">
-                <p className="text-xs font-bold text-slate-800 dark:text-slate-100 leading-tight">{currentUser.name}</p>
+                <p className="text-xs font-bold text-slate-800 dark:text-slate-100 leading-tight">{currentUser?.name || 'Staff User'}</p>
                 <ChevronDown className="w-3 h-3 text-slate-400" />
               </div>
-              <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">{currentUser.licenseNumber || currentUser.role}</p>
+              <p className="text-[10px] text-slate-500 dark:text-slate-400 font-medium">{currentUser?.licenseNumber || currentUser?.role || 'Staff'}</p>
             </div>
           </button>
 
@@ -385,7 +388,7 @@ export const TopBar: React.FC = () => {
                   />
                 ) : (
                   <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-brand-600 to-emerald-500 text-white flex items-center justify-center font-bold text-sm shadow-md shrink-0">
-                    {currentUser.name.split(' ').map(n => n[0]).join('').slice(0, 2)}
+                    {(currentUser?.name || 'User').split(' ').filter(Boolean).map(n => n[0]).join('').slice(0, 2).toUpperCase()}
                   </div>
                 )}
                 <div className="overflow-hidden">

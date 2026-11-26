@@ -1,15 +1,16 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { 
   X, User as UserIcon, Camera, KeyRound, Shield, 
   Calendar, Phone, Mail, CheckCircle2, AlertCircle, 
-  Upload, Trash2, Check, Lock, Eye, EyeOff, Award, Building2 
+  Upload, Trash2, Check, Lock, Eye, EyeOff, Award, Building2,
+  Activity, FileText, Terminal, Download, Search, Globe, RefreshCw, Filter
 } from 'lucide-react';
 import { usePharmacy } from '../../context/PharmacyContext';
 
 interface UserProfileModalProps {
   isOpen: boolean;
   onClose: () => void;
-  initialTab?: 'profile' | 'avatar' | 'security' | 'access';
+  initialTab?: 'profile' | 'avatar' | 'security' | 'access' | 'logs';
 }
 
 const PRESET_AVATARS = [
@@ -25,9 +26,17 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   onClose,
   initialTab = 'profile',
 }) => {
-  const { currentUser, updateUserProfile, changeUserPassword, getUserAuthorization, formatCurrency, toast } = usePharmacy();
+  const { currentUser, updateUserProfile, changeUserPassword, getUserAuthorization, formatCurrency, toast, auditLogs, systemLogs } = usePharmacy();
 
-  const [activeTab, setActiveTab] = useState<'profile' | 'avatar' | 'security' | 'access'>(initialTab);
+  const [activeTab, setActiveTab] = useState<'profile' | 'avatar' | 'security' | 'access' | 'logs'>(initialTab);
+
+  const isAdmin = currentUser.role === 'Super Admin' || currentUser.role === 'Pharmacy Admin' || (currentUser.role as any) === 'Admin';
+  const isSuperAdmin = currentUser.role === 'Super Admin';
+
+  // Logs States
+  const [logSearch, setLogSearch] = useState('');
+  const [logModuleFilter, setLogModuleFilter] = useState('ALL');
+  const [logViewMode, setLogViewMode] = useState<'crud' | 'tech'>('crud');
 
   // Profile Form States
   const [firstName, setFirstName] = useState(currentUser.firstName || '');
@@ -54,6 +63,24 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   const [passwordError, setPasswordError] = useState('');
   const [passwordSuccess, setPasswordSuccess] = useState(false);
 
+  // Synchronize form values whenever modal opens or currentUser updates
+  useEffect(() => {
+    if (isOpen) {
+      setFirstName(currentUser.firstName || '');
+      setMiddleName(currentUser.middleName || '');
+      setLastName(currentUser.lastName || '');
+      setDob(currentUser.dob || '');
+      setPhone(currentUser.phone || '');
+      setAlternatePhone(currentUser.alternatePhone || '');
+      setEmail(currentUser.email || '');
+      setAvatarUrl(currentUser.avatarUrl || '');
+      setProfileSuccess(false);
+      setAvatarSuccess(false);
+      setPasswordSuccess(false);
+      setPasswordError('');
+    }
+  }, [isOpen, currentUser]);
+
   if (!isOpen) return null;
 
   const authLimits = getUserAuthorization(currentUser.id);
@@ -71,6 +98,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
       email: email.trim(),
     });
     setProfileSuccess(true);
+    toast.success('Personal profile details saved successfully.', 'Profile Updated');
     setTimeout(() => setProfileSuccess(false), 3000);
   };
 
@@ -102,7 +130,7 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
   };
 
   // Handle Password Change
-  const handleChangePassword = (e: React.FormEvent) => {
+  const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordError('');
 
@@ -116,15 +144,19 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
       return;
     }
 
-    const result = changeUserPassword(currentUser.id, currentPassword, newPassword);
-    if (!result.success) {
-      setPasswordError(result.error || 'Failed to update password.');
-    } else {
-      setPasswordSuccess(true);
-      setCurrentPassword('');
-      setNewPassword('');
-      setConfirmPassword('');
-      setTimeout(() => setPasswordSuccess(false), 4000);
+    try {
+      const result = await changeUserPassword(currentUser.id, currentPassword, newPassword);
+      if (!result.success) {
+        setPasswordError(result.error || 'Failed to update password.');
+      } else {
+        setPasswordSuccess(true);
+        setCurrentPassword('');
+        setNewPassword('');
+        setConfirmPassword('');
+        setTimeout(() => setPasswordSuccess(false), 4000);
+      }
+    } catch (err: any) {
+      setPasswordError(err?.message || 'Failed to update password.');
     }
   };
 
@@ -242,6 +274,23 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
             <Shield className="w-3.5 h-3.5" />
             <span>Role & Limits</span>
           </button>
+
+          {isAdmin && (
+            <button
+              onClick={() => setActiveTab('logs')}
+              className={`py-3 px-3.5 border-b-2 transition flex items-center space-x-1.5 ${
+                activeTab === 'logs'
+                  ? 'border-brand-600 text-brand-600 dark:text-brand-400'
+                  : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+              }`}
+            >
+              <Activity className="w-3.5 h-3.5 text-brand-600" />
+              <span>Activity & Logs</span>
+              <span className="ml-1 px-1.5 py-0.2 bg-brand-100 dark:bg-brand-950 text-brand-700 dark:text-brand-300 rounded-full text-[10px] font-bold">
+                {auditLogs.length}
+              </span>
+            </button>
+          )}
         </div>
 
         {/* Tab Contents */}
@@ -629,6 +678,214 @@ export const UserProfileModal: React.FC<UserProfileModalProps> = ({
                   </div>
                 )}
               </div>
+            </div>
+          )}
+
+          {/* TAB 5: ACTIVITY & SYSTEM LOGS */}
+          {activeTab === 'logs' && isAdmin && (
+            <div className="space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-3 dark:border-slate-800">
+                <div>
+                  <h4 className="font-bold text-slate-900 dark:text-white uppercase tracking-wider text-[11px] flex items-center space-x-1.5">
+                    <Activity className="w-4 h-4 text-brand-600" />
+                    <span>Dispensary Operational & Security Trail</span>
+                  </h4>
+                  <p className="text-[11px] text-slate-500">
+                    {isSuperAdmin 
+                      ? 'Comprehensive audit trail with technical system diagnostics, IP telemetry, and exception logs.' 
+                      : 'Audit logs of all database CRUD activities across dispensary modules.'}
+                  </p>
+                </div>
+
+                {isSuperAdmin && (
+                  <div className="flex items-center space-x-1 bg-slate-100 dark:bg-slate-800 p-0.5 rounded-lg text-xs font-semibold">
+                    <button
+                      type="button"
+                      onClick={() => setLogViewMode('crud')}
+                      className={`px-2.5 py-1 rounded-md transition ${logViewMode === 'crud' ? 'bg-white dark:bg-slate-900 text-brand-600 shadow-xs font-bold' : 'text-slate-500'}`}
+                    >
+                      CRUD Logs ({auditLogs.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setLogViewMode('tech')}
+                      className={`px-2.5 py-1 rounded-md transition ${logViewMode === 'tech' ? 'bg-white dark:bg-slate-900 text-rose-600 shadow-xs font-bold' : 'text-slate-500'}`}
+                    >
+                      System Errors ({systemLogs.length})
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {/* Filters */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center space-x-2 flex-1 max-w-sm">
+                  <div className="relative flex-1">
+                    <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
+                    <input
+                      type="text"
+                      value={logSearch}
+                      onChange={e => setLogSearch(e.target.value)}
+                      placeholder="Search action, actor, ref..."
+                      className="w-full pl-8 pr-3 py-1.5 border rounded-lg bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center space-x-2">
+                  <select
+                    value={logModuleFilter}
+                    onChange={e => setLogModuleFilter(e.target.value)}
+                    className="px-2.5 py-1.5 border rounded-lg bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300"
+                  >
+                    <option value="ALL">All Modules</option>
+                    <option value="procurement">Procurement & Purchasing</option>
+                    <option value="inventory">Inventory & Batches</option>
+                    <option value="sales">Sales & POS</option>
+                    <option value="catalogue">Products Catalogue</option>
+                    <option value="finance">Finance & Expenses</option>
+                    <option value="administration">Administration</option>
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targets = auditLogs.filter(l => {
+                        const mSearch = !logSearch || l.action.toLowerCase().includes(logSearch.toLowerCase()) || l.actorName.toLowerCase().includes(logSearch.toLowerCase()) || l.recordReference.toLowerCase().includes(logSearch.toLowerCase());
+                        const mMod = logModuleFilter === 'ALL' || l.module.toLowerCase() === logModuleFilter.toLowerCase();
+                        return mSearch && mMod;
+                      });
+                      const headers = ['Timestamp', 'Actor', 'Role', 'Module', 'Action', 'Reference', 'IP Address', 'Outcome', 'Details'];
+                      const rows = targets.map(l => [
+                        `"${l.timestamp}"`,
+                        `"${l.actorName}"`,
+                        `"${l.actorRole}"`,
+                        `"${l.module}"`,
+                        `"${l.action}"`,
+                        `"${l.recordReference}"`,
+                        `"${l.ipAddress || '127.0.0.1'}"`,
+                        `"${l.outcome || 'SUCCESS'}"`,
+                        `"${(l.details || '').replace(/"/g, '""')}"`
+                      ]);
+                      const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+                      const link = document.createElement('a');
+                      link.setAttribute('href', encodeURI(csvContent));
+                      link.setAttribute('download', `Audit_Logs_${new Date().toISOString().slice(0, 10)}.csv`);
+                      document.body.appendChild(link);
+                      link.click();
+                      document.body.removeChild(link);
+                    }}
+                    className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-semibold flex items-center space-x-1"
+                    title="Export logs to CSV"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Export CSV</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* View 1: CRUD Audit Logs */}
+              {(logViewMode === 'crud' || !isSuperAdmin) && (
+                <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                  <div className="overflow-x-auto max-h-[38vh]">
+                    <table className="w-full text-left text-xs border-collapse">
+                      <thead className="bg-slate-50 dark:bg-slate-800/80 sticky top-0 z-10 border-b border-slate-200 dark:border-slate-800 text-[10px] font-bold text-slate-500 uppercase">
+                        <tr>
+                          <th className="p-2.5">Timestamp</th>
+                          <th className="p-2.5">Actor</th>
+                          {isSuperAdmin && <th className="p-2.5">IP Address</th>}
+                          <th className="p-2.5">Module</th>
+                          <th className="p-2.5">Action</th>
+                          <th className="p-2.5">Reference</th>
+                          <th className="p-2.5">Details</th>
+                          <th className="p-2.5 text-center">Outcome</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100 dark:divide-slate-800/60 font-mono text-[11px]">
+                        {auditLogs
+                          .filter(l => {
+                            const mSearch = !logSearch || l.action.toLowerCase().includes(logSearch.toLowerCase()) || l.actorName.toLowerCase().includes(logSearch.toLowerCase()) || l.recordReference.toLowerCase().includes(logSearch.toLowerCase());
+                            const mMod = logModuleFilter === 'ALL' || l.module.toLowerCase() === logModuleFilter.toLowerCase();
+                            return mSearch && mMod;
+                          })
+                          .slice(0, 150)
+                          .map(log => (
+                            <tr key={log.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                              <td className="p-2.5 text-slate-500 whitespace-nowrap">{log.timestamp}</td>
+                              <td className="p-2.5 font-sans font-semibold text-slate-800 dark:text-slate-200">{log.actorName}</td>
+                              {isSuperAdmin && (
+                                <td className="p-2.5 text-slate-500 font-mono text-[10px]">
+                                  {log.ipAddress || '127.0.0.1'}
+                                </td>
+                              )}
+                              <td className="p-2.5">
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 text-[10px] uppercase font-bold">
+                                  {log.module}
+                                </span>
+                              </td>
+                              <td className="p-2.5 font-bold text-brand-600 dark:text-brand-400">{log.action}</td>
+                              <td className="p-2.5 text-slate-700 dark:text-slate-300 font-semibold">{log.recordReference}</td>
+                              <td className="p-2.5 font-sans text-slate-600 dark:text-slate-400 max-w-xs truncate" title={log.details}>
+                                {log.details || '—'}
+                              </td>
+                              <td className="p-2.5 text-center">
+                                <span className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold ${
+                                  log.outcome === 'DENIED' ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300' :
+                                  log.outcome === 'WARNING' ? 'bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300' :
+                                  'bg-emerald-100 text-emerald-700 dark:bg-emerald-950 dark:text-emerald-300'
+                                }`}>
+                                  {log.outcome || 'SUCCESS'}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              {/* View 2: Super Admin System & Error Diagnostics */}
+              {logViewMode === 'tech' && isSuperAdmin && (
+                <div className="border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                  <div className="p-2.5 bg-slate-900 text-white font-mono text-xs flex items-center justify-between">
+                    <div className="flex items-center space-x-2">
+                      <Terminal className="w-4 h-4 text-emerald-400" />
+                      <span className="font-bold">System Runtime Exceptions & API Error Traces</span>
+                    </div>
+                    <span className="text-[10px] text-slate-400">Showing {systemLogs.length} diagnostic events</span>
+                  </div>
+                  <div className="overflow-y-auto max-h-[38vh] p-3 bg-slate-950 text-slate-300 font-mono text-[11px] space-y-2">
+                    {systemLogs.length === 0 ? (
+                      <p className="text-slate-500 py-6 text-center">No runtime errors or warning logs recorded. System healthy.</p>
+                    ) : (
+                      systemLogs.map((sLog, i) => (
+                        <div key={sLog.id || i} className="p-2 rounded bg-slate-900/80 border border-slate-800 space-y-1">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="text-slate-500">{sLog.timestamp}</span>
+                            <span className={`px-1.5 py-0.2 rounded font-bold uppercase text-[9px] ${
+                              sLog.level === 'CRITICAL' || sLog.level === 'ERROR' ? 'bg-rose-900 text-rose-200' :
+                              sLog.level === 'WARN' ? 'bg-amber-900 text-amber-200' :
+                              'bg-emerald-900 text-emerald-200'
+                            }`}>
+                              {sLog.level}
+                            </span>
+                          </div>
+                          <div className="flex items-center space-x-2">
+                            <span className="text-brand-400 font-bold">[{sLog.component || sLog.source || 'core'}]</span>
+                            <span className="text-white font-semibold">{sLog.message}</span>
+                          </div>
+                          {(sLog.stackTrace || sLog.path) && (
+                            <p className="text-rose-300 text-[10px] break-all bg-black/40 p-1.5 rounded font-mono">
+                              {sLog.path ? `[Path: ${sLog.path}] ` : ''}{sLog.stackTrace || sLog.message}
+                            </p>
+                          )}
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 

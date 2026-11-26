@@ -8,7 +8,7 @@ import { usePharmacy } from '../../context/PharmacyContext';
 import { initialUsers } from '../../data/mock/users';
 
 export const LoginPage: React.FC = () => {
-  const { login, failedLoginAttempts, lockoutUntil, isDarkMode, toggleDarkMode, systemProfile } = usePharmacy();
+  const { login, failedLoginAttempts, lockoutUntil, isDarkMode, toggleDarkMode, systemProfile, operatingMode } = usePharmacy();
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -68,10 +68,11 @@ export const LoginPage: React.FC = () => {
     setTimeout(() => setCopiedCmd(null), 2500);
   };
 
-  // Secret Demo unlock check: "User 1224" and "user1224"
+  // Demo role helper: strictly restricted to DEMO sandbox mode only (disabled in production)
   const cleanIdent = identifier.trim().toLowerCase();
   const cleanPass = password.trim();
   const isDemoUnlocked = 
+    operatingMode === 'DEMO' &&
     (cleanIdent === 'user 1224' || cleanIdent === 'user1224') && cleanPass === 'user1224';
 
   // Handle countdown timer if locked out

@@ -15,6 +15,7 @@ export type ReportPeriod =
   | 'QUARTER_2' 
   | 'QUARTER_3' 
   | 'QUARTER_4' 
+  | 'HALF_YEAR'
   | 'THIS_YEAR' 
   | 'ALL_TIME' 
   | 'CUSTOM';
@@ -26,6 +27,7 @@ export interface ReportFilterState {
   searchQuery: string;
   viewMode: 'summary' | 'detailed';
   secondaryFilter?: string;
+  cashierFilter?: string;
 }
 
 interface ReportFilterBarProps {
@@ -38,6 +40,7 @@ interface ReportFilterBarProps {
   searchPlaceholder?: string;
   secondaryFilterOptions?: Array<{ label: string; value: string }>;
   secondaryFilterLabel?: string;
+  cashierFilterOptions?: Array<{ label: string; value: string }>;
   totalRecordCount?: number;
 }
 
@@ -51,6 +54,7 @@ export const ReportFilterBar: React.FC<ReportFilterBarProps> = ({
   searchPlaceholder = 'Search records, reference numbers, or items...',
   secondaryFilterOptions,
   secondaryFilterLabel,
+  cashierFilterOptions,
   totalRecordCount,
 }) => {
   return (
@@ -67,9 +71,11 @@ export const ReportFilterBar: React.FC<ReportFilterBarProps> = ({
                 onChange={(e) => onFilterChange({ period: e.target.value as ReportPeriod })}
                 className="bg-transparent font-bold text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer pr-2"
               >
-                <optgroup label="Daily & Weekly">
+                <optgroup label="Daily & Shift">
                   <option value="TODAY">Today's Shift (Live)</option>
                   <option value="YESTERDAY">Yesterday</option>
+                </optgroup>
+                <optgroup label="Weekly">
                   <option value="THIS_WEEK">This Week (Last 7 Days)</option>
                   <option value="LAST_WEEK">Last Week</option>
                 </optgroup>
@@ -81,9 +87,12 @@ export const ReportFilterBar: React.FC<ReportFilterBarProps> = ({
                   <option value="QUARTER_3">Quarter 3 (Jul - Sep)</option>
                   <option value="QUARTER_4">Quarter 4 (Oct - Dec)</option>
                 </optgroup>
-                <optgroup label="Annual & Custom">
-                  <option value="THIS_YEAR">Year-to-Date (YTD 2026)</option>
+                <optgroup label="6 Months & Annual">
+                  <option value="HALF_YEAR">Half-Year (Last 6 Months / 180 Days)</option>
+                  <option value="THIS_YEAR">Year-to-Date (YTD Annual)</option>
                   <option value="ALL_TIME">Complete Historical Registry</option>
+                </optgroup>
+                <optgroup label="Custom Range">
                   <option value="CUSTOM">Custom Date Range...</option>
                 </optgroup>
               </select>
@@ -107,6 +116,24 @@ export const ReportFilterBar: React.FC<ReportFilterBarProps> = ({
                 onChange={(e) => onFilterChange({ endDate: e.target.value })}
                 className="bg-transparent text-xs text-slate-800 dark:text-slate-200 focus:outline-none"
               />
+            </div>
+          )}
+
+          {/* Cashier / Staff Filter Dropdown (When provided) */}
+          {cashierFilterOptions && cashierFilterOptions.length > 0 && (
+            <div className="flex items-center space-x-1.5 bg-slate-100 dark:bg-slate-800 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs">
+              <Filter className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <span className="text-[10px] text-slate-400 font-bold uppercase mr-1">Staff:</span>
+              <select
+                value={filterState.cashierFilter || 'ALL'}
+                onChange={(e) => onFilterChange({ cashierFilter: e.target.value })}
+                className="bg-transparent font-medium text-slate-800 dark:text-slate-200 focus:outline-none cursor-pointer"
+              >
+                <option value="ALL">All Staff Members</option>
+                {cashierFilterOptions.map(opt => (
+                  <option key={opt.value} value={opt.value}>{opt.label}</option>
+                ))}
+              </select>
             </div>
           )}
 

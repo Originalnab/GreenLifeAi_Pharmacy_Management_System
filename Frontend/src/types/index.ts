@@ -229,9 +229,10 @@ export interface Product {
   availableQuantity: number; // in base units
   stockOnHand?: number;
   status: 'IN_STOCK' | 'LOW_STOCK' | 'OUT_OF_STOCK';
+  isActive?: boolean;
 }
 
-export type BatchStatus = 'ACTIVE' | 'NEAR_EXPIRY' | 'EXPIRED' | 'QUARANTINED' | 'RECALLED' | 'DISPOSED' | 'DEPLETED';
+export type BatchStatus = 'ACTIVE' | 'NEAR_EXPIRY' | 'EXPIRED' | 'QUARANTINED' | 'RECALLED' | 'DISPOSED' | 'DEPLETED' | 'ARCHIVED';
 
 export interface Batch {
   id: string;
@@ -255,6 +256,8 @@ export interface Batch {
   receivedDate: string;
   grnNumber?: string;
   deliveryNote?: string;
+  archivedAt?: string;
+  archivedReason?: string;
 }
 
 export type MovementType = 
@@ -340,6 +343,7 @@ export interface Sale {
   taxTotal: number;
   total: number;
   payments: PaymentTender[];
+  paymentMethod?: string;
   changeDue: number;
   hasPrescriptionDrugs: boolean;
   prescription?: PrescriptionDetails;
@@ -444,7 +448,7 @@ export interface Supplier {
   status: 'ACTIVE' | 'INACTIVE';
 }
 
-export type POStatus = 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'PARTIALLY_RECEIVED' | 'COMPLETED' | 'CANCELLED';
+export type POStatus = 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'PARTIALLY_RECEIVED' | 'COMPLETED' | 'CANCELLED' | 'ARCHIVED';
 
 export interface PurchaseOrderItem {
   productId: string;
@@ -472,6 +476,8 @@ export interface PurchaseOrder {
   approvalStatus?: 'PENDING' | 'APPROVED' | 'REJECTED';
   approvedBy?: string;
   notes?: string;
+  archivedAt?: string;
+  archivedReason?: string;
 }
 
 export interface Customer {
@@ -674,16 +680,37 @@ export interface PrinterConfig {
   printerName: string;
   paperSize: ReceiptPaperSize;
   showLogo: boolean;
+  showPharmacyName?: boolean;
+  customPharmacyName?: string;
+  showAddress?: boolean;
+  customAddress?: string;
+  showPhone?: boolean;
+  customPhone?: string;
+  showEmail?: boolean;
+  customEmail?: string;
+  showTaxId?: boolean;
+  customTaxId?: string;
   showBarcode: boolean;
   showQrCode: boolean;
   showBatchDetails: boolean;
+  showExpiryDate?: boolean;
   showPrescriberInfo: boolean;
   showCashierName: boolean;
   showCustomerName: boolean;
   showTaxBreakdown: boolean;
+  showPaymentMode?: boolean;
+  showChangeDue?: boolean;
+  showItemCode?: boolean;
+  showPackagingUnit?: boolean;
+  showUnitPrice?: boolean;
+  showSubtotal?: boolean;
+  showDiscount?: boolean;
+  showReceiptNumber?: boolean;
+  showDateTime?: boolean;
   showHeaderNote: boolean;
   showFooterPolicy: boolean;
   showPremisesLicense: boolean;
+  customPremisesLicense?: string;
   showSuperintendentName: boolean;
   showPoweredBy: boolean;
   poweredByText: string;
@@ -805,4 +832,25 @@ export interface ToastItem {
   message: string;
   title?: string;
   duration?: number;
+}
+
+export type PurgeDataCategory =
+  | 'sales'
+  | 'inventory_batches'
+  | 'procurement'
+  | 'finance_expenses'
+  | 'catalogue_products'
+  | 'catalogue_categories'
+  | 'parties_suppliers'
+  | 'parties_customers'
+  | 'users_staff'
+  | 'roles_permissions'
+  | 'system_profile'
+  | 'printer_config'
+  | 'system_logs';
+
+export interface SelectivePurgeOptions {
+  categories?: PurgeDataCategory[];
+  subfeatures?: Record<string, boolean>;
+  actorName?: string;
 }

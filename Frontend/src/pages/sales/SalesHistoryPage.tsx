@@ -13,6 +13,10 @@ import { Sale, SaleReturn, DraftSale, CartItem, PaymentTender, CustomerCreditNot
 import { FloatingBulkActionBar } from '../../components/common/FloatingBulkActionBar';
 import { Pagination } from '../../components/common/Pagination';
 import { usePagination } from '../../hooks/usePagination';
+import { ThermalReceipt } from '../../components/receipt/ThermalReceipt';
+import { PrintPortal } from '../../components/receipt/PrintPortal';
+import { printReceiptElement } from '../../utils/printReceipt';
+import { downloadReceiptAsPdf } from '../../utils/receiptPdf';
 
 interface SalesHistoryPageProps {
   activeSubTabKey?: string;
@@ -43,6 +47,7 @@ export const SalesHistoryPage: React.FC<SalesHistoryPageProps> = ({
     currentCurrency,
     systemProfile, 
     printerConfig,
+    operatingMode,
     currentUser,
     isModuleEnabled,
     roleSensitiveControls,
@@ -2166,125 +2171,39 @@ export const SalesHistoryPage: React.FC<SalesHistoryPageProps> = ({
             </div>
 
             {/* Thermal Print Receipt Template */}
-            <div className="p-4 bg-white text-black font-mono text-xs border shadow-inner space-y-3 print-80mm overflow-y-auto">
-              <div className="text-center space-y-0.5 border-b border-dashed border-black pb-2">
-                {printerConfig.showLogo && (
-                  systemProfile.logoUrl ? (
-                    <img
-                      src={systemProfile.logoUrl}
-                      alt="Dispensary Logo"
-                      className="max-h-12 max-w-[140px] mx-auto object-contain mb-1"
-                    />
-                  ) : (
-                    <div className="w-8 h-8 rounded-lg bg-black text-white mx-auto flex items-center justify-center font-bold text-xs mb-1">
-                      G+
-                    </div>
-                  )
-                )}
-                <h4 className="font-extrabold text-sm uppercase tracking-tight">
-                  {systemProfile.branchName || systemProfile.tradeName}
-                </h4>
-                <p className="text-[10px]">{systemProfile.address}</p>
-                <p className="text-[10px]">Tel: {systemProfile.phone}</p>
-                {printerConfig.showPremisesLicense !== false && systemProfile.premisesLicense && (
-                  <p className="text-[9px] font-bold">Premises Lic: {systemProfile.premisesLicense}</p>
-                )}
-                {printerConfig.showHeaderNote !== false && printerConfig.headerNote && (
-                  <p className="text-[8px] text-slate-500 italic">{printerConfig.headerNote}</p>
-                )}
-              </div>
-
-              <div className="text-[10px] space-y-0.5 border-b border-dashed border-black pb-2">
-                <div className="flex justify-between">
-                  <span>Receipt #:</span>
-                  <span className="font-bold">{selectedSale.receiptNumber}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span>Date:</span>
-                  <span>{selectedSale.createdAt}</span>
-                </div>
-                {printerConfig.showCashierName !== false && (
-                  <div className="flex justify-between">
-                    <span>Cashier:</span>
-                    <span>{selectedSale.cashierName}</span>
-                  </div>
-                )}
-                {printerConfig.showCustomerName !== false && (
-                  <div className="flex justify-between">
-                    <span>Customer:</span>
-                    <span>{selectedSale.customerName || 'Walk-in'}</span>
-                  </div>
-                )}
-                {printerConfig.showSuperintendentName !== false && systemProfile.superintendentName && (
-                  <div className="flex justify-between">
-                    <span>Superintendent:</span>
-                    <span>{systemProfile.superintendentName}</span>
-                  </div>
-                )}
-              </div>
-
-              {/* Items */}
-              <div className="space-y-1.5 border-b border-dashed border-black pb-2">
-                {selectedSale.items.map((it, idx) => (
-                  <div key={idx} className="text-[10px]">
-                    <div className="flex justify-between font-bold">
-                      <span>{it.productName} (x{it.quantity})</span>
-                      <span>{formatCurrency(it.subtotal)}</span>
-                    </div>
-                    {printerConfig.showBatchDetails && (
-                      <div className="text-[9px] text-slate-600">
-                        Batch #{it.batchNumber} | Exp: {it.expiryDate}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
-
-              <div className="text-[10px] space-y-0.5 pt-1">
-                <div className="flex justify-between">
-                  <span>Subtotal:</span>
-                  <span>{formatCurrency(selectedSale.subtotal)}</span>
-                </div>
-                {printerConfig.showTaxBreakdown !== false && (
-                  <div className="flex justify-between">
-                    <span>VAT ({systemProfile.defaultVatPercent}%):</span>
-                    <span>{formatCurrency(selectedSale.taxTotal)}</span>
-                  </div>
-                )}
-                <div className="flex justify-between font-bold text-xs pt-1 border-t border-black">
-                  <span>TOTAL:</span>
-                  <span>{formatCurrency(selectedSale.total)}</span>
-                </div>
-                <div className="flex justify-between text-[10px]">
-                  <span>Status:</span>
-                  <span className="font-bold">{selectedSale.status}</span>
-                </div>
-              </div>
-
-              <div className="text-center pt-2 text-[9px] space-y-1">
-                {printerConfig.showFooterPolicy !== false && printerConfig.footerPolicy && (
-                  <p>{printerConfig.footerPolicy}</p>
-                )}
-                {printerConfig.showBarcode && (
-                  <p className="font-mono text-[9px]">*{selectedSale.receiptNumber}*</p>
-                )}
-                {printerConfig.showPoweredBy !== false && (
-                  <p className="text-[8px] text-slate-400 font-bold uppercase tracking-widest pt-1">
-                    {printerConfig.poweredByText || 'Powered by GreenlifeAI Dispensary Engine'}
-                  </p>
-                )}
-              </div>
+            <div className="overflow-y-auto">
+              <ThermalReceipt id="printable-receipt" sale={selectedSale} isReprint={true} />
             </div>
+
+            <PrintPortal>
+              <ThermalReceipt sale={selectedSale} isReprint={true} />
+            </PrintPortal>
 
             <div className="flex space-x-2 no-print pt-2 border-t">
               <button
-                onClick={() => window.print()}
+                type="button"
+                onClick={() => printReceiptElement('printable-receipt', printerConfig.paperSize)}
                 className="flex-1 py-2 bg-brand-600 hover:bg-brand-700 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5"
               >
                 <Printer className="w-4 h-4" />
                 <span>Print Receipt</span>
               </button>
               <button
+                type="button"
+                onClick={() => {
+                  downloadReceiptAsPdf(selectedSale, printerConfig, systemProfile, formatCurrency, {
+                    isReprint: true,
+                    isDemo: operatingMode === 'DEMO'
+                  });
+                  toast.success(`Downloaded Receipt_${selectedSale.receiptNumber}.pdf`, 'PDF Downloaded');
+                }}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5"
+              >
+                <Download className="w-4 h-4" />
+                <span>PDF</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowReprintModal(false)}
                 className="px-4 py-2 border rounded-xl text-xs font-semibold"
               >
@@ -2307,7 +2226,7 @@ export const SalesHistoryPage: React.FC<SalesHistoryPageProps> = ({
             </div>
 
             {/* Return printable slip */}
-            <div className="p-4 bg-white text-black font-mono text-xs border border-rose-300 shadow-inner space-y-3 print-80mm overflow-y-auto">
+            <div id="printable-return-slip" className="p-4 bg-white text-black font-mono text-xs border border-rose-300 shadow-inner space-y-3 print-80mm overflow-y-auto">
               <div className="text-center space-y-0.5 border-b border-dashed border-black pb-2">
                 <h4 className="font-bold text-sm uppercase text-rose-800">MEDICATION RETURN SLIP</h4>
                 <p className="font-extrabold text-xs uppercase tracking-tight">
@@ -2372,9 +2291,44 @@ export const SalesHistoryPage: React.FC<SalesHistoryPageProps> = ({
               </div>
             </div>
 
+            <PrintPortal>
+              <div className="p-4 bg-white text-black font-mono text-xs space-y-3 print-80mm">
+                <div className="text-center space-y-0.5 border-b border-dashed border-black pb-2">
+                  <h4 className="font-bold text-sm uppercase">MEDICATION RETURN SLIP</h4>
+                  <p className="font-extrabold text-xs uppercase tracking-tight">{systemProfile.branchName || systemProfile.tradeName}</p>
+                  <p className="text-[9px]">{systemProfile.address}</p>
+                  <p className="text-[9px]">Premises Lic: {systemProfile.premisesLicense}</p>
+                </div>
+                <div className="text-[10px] space-y-0.5 border-b border-dashed border-black pb-2">
+                  <div className="flex justify-between"><span>Return Ref #:</span><span className="font-bold">{selectedReturn.creditNoteNumber}</span></div>
+                  <div className="flex justify-between"><span>Original Receipt:</span><span className="font-bold">{selectedReturn.receiptNumber}</span></div>
+                  <div className="flex justify-between"><span>Date:</span><span>{selectedReturn.createdAt}</span></div>
+                  <div className="flex justify-between"><span>Customer:</span><span>{selectedReturn.customerName || 'Walk-in'}</span></div>
+                  <div className="flex justify-between"><span>Pharmacist:</span><span>{selectedReturn.authorizedByPharmacist}</span></div>
+                </div>
+                <div className="space-y-1 border-b border-dashed border-black pb-2">
+                  <span className="font-bold text-[10px] block">Returned Medication:</span>
+                  {selectedReturn.items.map((it, idx) => (
+                    <div key={idx} className="flex justify-between text-[10px]">
+                      <span>{it.productName} (x{it.quantity}) [{it.condition}]</span>
+                      <span>{formatCurrency(it.refundSubtotal)}</span>
+                    </div>
+                  ))}
+                </div>
+                <div className="text-[10px] space-y-0.5">
+                  <p className="text-[9px] italic">Reason: {selectedReturn.reason}</p>
+                  <div className="flex justify-between font-bold text-xs pt-1 border-t border-black">
+                    <span>TOTAL REFUND:</span>
+                    <span>{formatCurrency(selectedReturn.refundTotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-[10px]"><span>Refund Tender:</span><span className="font-bold">{selectedReturn.refundMethod}</span></div>
+                </div>
+              </div>
+            </PrintPortal>
+
             <div className="flex space-x-2 no-print pt-2 border-t">
               <button
-                onClick={() => window.print()}
+                onClick={() => printReceiptElement('printable-return-slip', printerConfig.paperSize)}
                 className="flex-1 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5"
               >
                 <Printer className="w-4 h-4" />
@@ -2403,7 +2357,7 @@ export const SalesHistoryPage: React.FC<SalesHistoryPageProps> = ({
             </div>
 
             {/* Official Store Credit Certificate Voucher */}
-            <div className="p-5 bg-gradient-to-br from-amber-50 to-orange-50 dark:from-slate-800 dark:to-slate-900 text-slate-900 dark:text-white border-2 border-amber-400 rounded-2xl shadow-inner space-y-4">
+            <div id="printable-credit-cert" className="p-5 bg-gradient-to-br from-amber-50 to-orange-50 dark:from-slate-800 dark:to-slate-900 text-slate-900 dark:text-white border-2 border-amber-400 rounded-2xl shadow-inner space-y-4">
               <div className="text-center border-b border-amber-300 pb-3">
                 <Award className="w-8 h-8 text-amber-600 mx-auto mb-1" />
                 <h3 className="font-black text-sm uppercase tracking-wider text-amber-900 dark:text-amber-300">
@@ -2460,7 +2414,7 @@ export const SalesHistoryPage: React.FC<SalesHistoryPageProps> = ({
 
             <div className="flex space-x-2 no-print pt-2 border-t">
               <button
-                onClick={() => window.print()}
+                onClick={() => printReceiptElement('printable-credit-cert', 'A4')}
                 className="flex-1 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold flex items-center justify-center space-x-1.5"
               >
                 <Printer className="w-4 h-4" />
@@ -2843,10 +2797,33 @@ export const SalesHistoryPage: React.FC<SalesHistoryPageProps> = ({
               </div>
             </div>
 
-            <div className="flex justify-end space-x-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <PrintPortal>
+              <div className="p-4 bg-white text-black font-mono text-xs space-y-3 print-80mm">
+                <div className="text-center border-b border-dashed border-black pb-2">
+                  <h2 className="font-extrabold text-sm uppercase">{systemProfile.branchName || systemProfile.tradeName || systemProfile.legalName}</h2>
+                  <p className="text-[10px]">{systemProfile.address}</p>
+                  <p className="text-[10px]">Tel: {systemProfile.phone} • TIN: {systemProfile.taxIdentificationNumber || 'TIN-GH-2026-PCN'}</p>
+                  <div className="mt-1 font-bold text-[11px]">CREDIT REPAYMENT RECEIPT</div>
+                </div>
+                <div className="space-y-1 text-[10px] border-b border-dashed border-black pb-2">
+                  <div className="flex justify-between"><span>Receipt No:</span><span className="font-bold">{lastSettlementRecord.payment.receiptNumber}</span></div>
+                  <div className="flex justify-between"><span>Date:</span><span>{new Date(lastSettlementRecord.payment.date || lastSettlementRecord.payment.paymentDate || Date.now()).toLocaleString()}</span></div>
+                  <div className="flex justify-between"><span>Patient:</span><span className="font-bold">{lastSettlementRecord.customerName}</span></div>
+                  <div className="flex justify-between"><span>Invoice Ref:</span><span className="font-bold">{lastSettlementRecord.creditSale.saleNumber}</span></div>
+                </div>
+                <div className="space-y-1 text-[10px]">
+                  <div className="flex justify-between"><span>Previous Balance:</span><span>{formatCurrency(lastSettlementRecord.previousBalance)}</span></div>
+                  <div className="flex justify-between font-bold text-xs"><span>Amount Paid:</span><span>{formatCurrency(lastSettlementRecord.payment.amount)}</span></div>
+                  <div className="flex justify-between"><span>Method:</span><span>{lastSettlementRecord.payment.method}</span></div>
+                  <div className="flex justify-between font-bold border-t border-black pt-1"><span>Remaining Balance:</span><span>{formatCurrency(lastSettlementRecord.remainingBalance)}</span></div>
+                </div>
+              </div>
+            </PrintPortal>
+
+            <div className="flex justify-end space-x-2 pt-2 border-t border-slate-200 dark:border-slate-800 no-print">
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={() => printReceiptElement('credit-settlement-receipt-card', printerConfig.paperSize)}
                 className="px-4 py-2 border rounded-xl text-xs font-semibold flex items-center space-x-1.5"
               >
                 <Printer className="w-3.5 h-3.5" />

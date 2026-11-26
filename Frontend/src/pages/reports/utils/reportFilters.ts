@@ -77,6 +77,12 @@ export function isDateWithinPeriod(
       return itemDate >= q4Start && itemDate <= q4End;
     }
 
+    case 'HALF_YEAR': {
+      const halfYearAgo = new Date(now);
+      halfYearAgo.setDate(halfYearAgo.getDate() - 180);
+      return itemDate >= halfYearAgo && itemDate <= endOfToday;
+    }
+
     case 'THIS_YEAR': {
       const startOfYear = new Date(now.getFullYear(), 0, 1);
       return itemDate >= startOfYear && itemDate <= endOfToday;
